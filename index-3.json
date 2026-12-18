@@ -22,29 +22,12 @@
    "name": "Tweaks mod",
    "version": "1.0",
    "requires": [],
-   "description": "Quality-of-life tweaks: every chance shown as a percentage, Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting, more multi-guns and earlier DLC missions.",
+   "description": "Quality-of-life tweaks: Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting, more multi-guns and earlier DLC missions.",
    "author": "Fhav6X",
    "license": "",
    "homepage": "https://www.nexusmods.com/xenobladechroniclesx/mods/10",
    "download": "manual",
    "parts": [
-    {
-     "id": "all",
-     "name": "All tweaks",
-     "description": "Every tweak of the mod in one file, including changes no option has (such as chances shown as percentages): 9 of the 22 game tables it changes are in no option.",
-     "page": "https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=14",
-     "file": "all tweaks mod-10-1-0-1745514276.rar",
-     "sha256": "748d182bfe0b3e5b9afb472624445e77f4db10f984249f0f031f76e14daf4756",
-     "size": 3479872,
-     "includes": [
-      "probe",
-      "treasure-sensor",
-      "timeattack",
-      "appendages",
-      "multiguns",
-      "missions"
-     ]
-    },
     {
      "id": "probe",
      "name": "Probe tweak",
@@ -106,7 +89,7 @@
      "includes": []
     }
    ],
-   "notes": "Nexus Mods allows downloads only from its own page, so Install opens the page and asks for the files you downloaded. Take All tweaks, or only the options you want; the options together are not all of All tweaks. All tweaks is a whole common.bdat; the options are single bdat tables that the game merges into its own at start-up, which needs an XCX Recomp build with the bdat merge. Restart the game after turning a part on or off."
+   "notes": "Nexus Mods allows downloads only from its own page, so Install opens the page and asks for the files you downloaded. Take the options you want: each is a single bdat table that the game merges into its own at start-up, which needs an XCX Recomp build with the bdat merge. Restart the game after turning a part on or off."
   },
   {
    "id": "hello",
