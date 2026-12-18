@@ -22,7 +22,7 @@
    "name": "Tweaks mod",
    "version": "1.0",
    "requires": [],
-   "description": "Quality-of-life tweaks: Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting, more multi-guns and earlier DLC missions.",
+   "description": "Quality-of-life tweaks: Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting and more multi-guns.",
    "author": "Fhav6X",
    "license": "",
    "homepage": "https://www.nexusmods.com/xenobladechroniclesx/mods/10",
@@ -76,16 +76,6 @@
      "file": "more multiguns-10-1-0-1745514556.rar",
      "sha256": "53f6212781f658f2ea3120b373aa7526de2c4e7e57fe740121c52ff0a4391907",
      "size": 165619,
-     "includes": []
-    },
-    {
-     "id": "missions",
-     "name": "Earlier missions",
-     "description": "DLC missions become available earlier.",
-     "page": "https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=16",
-     "file": "earlier missions-10-1-0-1745514508.rar",
-     "sha256": "689d0b0afb42e5e63570a3fd321562072654607750e05259a0b234eb83c6e24e",
-     "size": 116663,
      "includes": []
     }
    ],
