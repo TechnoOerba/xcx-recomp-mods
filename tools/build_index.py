@@ -9,9 +9,9 @@ Three lists, so no manager is handed an entry it can't install:
                 game's own library list (its F1 Mods tab) read this one.
   index-3.json  format 3: also those downloaded from their own page, in parts or as RAR. XCX Setup after 0.1.22 reads
                 this one, until a release reads index-4.json.
-  index-4.json  format 4: every entry, with its catalog page. An entry says what it needs from the game ("needs"), and
-                how it installs ("install", a number that goes up when a new way is added), so a manager can show a mod
-                it can't install yet and say why.
+  index-4.json  format 4: every entry, with its catalog page ("about"). An entry says what it needs from the game
+                ("needs"), and how it installs ("install", a number that goes up when a new way is added), so a manager
+                can show a mod it can't install yet and say why.
 The first two hold what the versions that read them install and run, and nothing new: a mod whose extra files only
 describe it is in them without those files.
 
@@ -272,7 +272,7 @@ def finish(entry, old, needs, shown, pics):
     if pics:
         entry['pictures'] = pics
     if shown:
-        entry['page'] = shown
+        entry['about'] = shown   # not "page": a mod downloaded by hand has its download address there
     entry[OLD] = old
     return entry
 

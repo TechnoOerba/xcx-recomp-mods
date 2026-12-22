@@ -30,7 +30,7 @@ FILES_LIMIT = 48
 PATH_LIMIT = 96             # bytes of a file's path below the mod's folder
 COVER_SIZE, PICTURE_SIZE = (1280, 720), (1920, 1080)
 GALLERY_LIMIT = 8
-PAGE_LIMIT = 32768          # bytes of an entry's "page" in the list
+PAGE_LIMIT = 32768          # bytes of an entry's "about" in the list
 
 # what only describes the mod: older versions of the game run the mod the same without a mod.json of these
 SHOWN_KEYS = {'id', 'name', 'version', 'scope', 'coop', 'applies', 'credits', 'card'}

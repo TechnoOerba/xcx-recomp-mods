@@ -62,6 +62,13 @@ class Links(unittest.TestCase):
         self.assertNotIn('url', e)
         self.assertFalse(b.for_every_manager(e))
 
+    def test_manual_entry_with_a_catalog_page_keeps_its_download_address(self):
+        e = self.link(TOP + f'download=manual\npage={PAGE}1\nfile=a.rar\nsha256={SHA_A}\nsize=10\ncategory=gear\n'
+                      'description.de=Eine Zeile.\n')
+        self.assertEqual((e['page'], e['_old']['page']), (PAGE + '1', PAGE + '1'))
+        self.assertEqual(e['about'], {'card': {'category': ['gear'], 'text': {'de': {'tagline': 'Eine Zeile.'}}}})
+        self.assertNotIn('about', e['_old'])
+
     def test_parts(self):
         e = self.link(TOP + 'download=manual\n' + part('all', SHA_A, 'part.all.includes=one\n') + part('one', SHA_B))
         self.assertEqual([(p['id'], p['includes']) for p in e['parts']], [('all', ['one']), ('one', [])])
@@ -117,9 +124,9 @@ class Links(unittest.TestCase):
         e = self.link(TOP + url + more + 'pictures_from=Someone, on the mod\'s page\n')
         self.assertEqual(e['pictures']['path'], 'links/example')
         self.assertEqual([p['name'] for p in e['pictures']['gallery']], ['1.jpg', '2.jpg'])
-        self.assertEqual(e['page']['card'], {'category': ['gear', 'visuals'],
-                                             'text': {'ru': {'tagline': '\u041e\u0434\u043d\u043e.'}}})
-        self.assertEqual(set(e['_old']) & {'page', 'pictures', 'needs', 'install'}, set())
+        self.assertEqual(e['about']['card'], {'category': ['gear', 'visuals'],
+                                              'text': {'ru': {'tagline': '\u041e\u0434\u043d\u043e.'}}})
+        self.assertEqual(set(e['_old']) & {'about', 'pictures', 'needs', 'install'}, set())
         self.refused(TOP + url + 'category=weapons\n')
         (self.dir / 'example' / '2.jpg').rename(self.dir / 'example' / '3.jpg')
         self.refused(TOP + url + 'pictures_from=Someone\n')   # 1, 3
@@ -183,15 +190,15 @@ class Packages(unittest.TestCase):
         self.assertEqual([f['name'] for f in e['_old']['files']], ['README.md', 'info.ini', 'main.lua', 'mod.ini'])
         self.assertEqual({f['name'] for f in e['files']}, set(files))
         self.assertEqual((e['kind'], e['needs'], e['pictures']['cover']['name']), ('lua', [], 'pictures/cover.jpg'))
-        self.assertEqual(e['page']['card']['gallery'], CARD['gallery'])
-        self.assertNotIn('cover', e['page']['card'])
+        self.assertEqual(e['about']['card']['gallery'], CARD['gallery'])
+        self.assertNotIn('cover', e['about']['card'])
         self.assertEqual(set(e['_old']), {'id', 'kind', 'name', 'version', 'requires', 'description', 'author', 'license',
                                           'homepage', 'path', 'files'})
 
     def test_what_an_old_game_cannot_run_is_only_in_index_4(self):
         page = {'version': 2, 'id': 'options', 'title': 'Demo',
                 'fields': [{'id': 'on', 'label': 'On', 'type': 'bool', 'default': True}]}
-        self.assertEqual(self.package(self.lua(**{'mod.ini': INI % 1 + 'coop=local\n'}))['page'], {'coop': 'local'})
+        self.assertEqual(self.package(self.lua(**{'mod.ini': INI % 1 + 'coop=local\n'}))['about'], {'coop': 'local'})
         self.refused('no init function', self.lua(**{'main.lua': 'return {}'}))
         for files in (self.lua('2'), self.lua(**{'mod.ini': INI % 1 + 'coop=local\n'}),
                       self.lua(**{'mod.json': {'settings': page}})):
@@ -208,7 +215,7 @@ class Packages(unittest.TestCase):
     def test_a_mod_of_only_a_mod_json(self):
         e = self.package({'mod.json': RULES, 'info.ini': INFO + 'description.de=Eine Zeile.\n'})
         self.assertEqual((e['kind'], e['needs'], e['_old']), ('romfs', ['mod-rules'], None))
-        self.assertEqual(e['page']['card']['text'], {'de': {'tagline': 'Eine Zeile.'}})
+        self.assertEqual(e['about']['card']['text'], {'de': {'tagline': 'Eine Zeile.'}})
         self.refused('does nothing', {'mod.json': {'version': '1.0.0', 'card': {}}, 'info.ini': INFO})
         shelf = {'format': 1, 'id': 'shelf', 'name': 'Shelf', 'mods': ['a', {'id': 'b', 'version': '>=1.2, <2'}]}
         self.package({'mod.json': {'version': '1.0.0'}, 'collections/shelf.json': shelf, 'info.ini': INFO})
@@ -299,7 +306,7 @@ class Packages(unittest.TestCase):
     def test_notes_and_numbers(self):
         card = {'x-a': {'b': 1}, 'tagline': 'T', 'links': {'x-b': 1}}
         e = self.package(self.lua(**{'mod.json': {'x-note': 'mine', 'card': card}}))
-        self.assertEqual(e['page'], {'card': {'tagline': 'T', 'links': {}}})
+        self.assertEqual(e['about'], {'card': {'tagline': 'T', 'links': {}}})
         self.assertIsNotNone(e['_old'])
         for v in ('1e999', '-1e999', 'NaN', 'Infinity'):
             with self.subTest(v):
