@@ -160,6 +160,9 @@ class Links(unittest.TestCase):
         self.assertEqual((e['needs'], e['_old']), (['mod-rules'], None))
         self.refused(TOP + url + 'needs=mod-rulez\n')
 
+    def test_a_linked_mod_brings_no_module(self):
+        self.refused(TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\ngamefiles=no\nneeds=wasm-mods\n')
+
     def test_ids(self):
         good = TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
         for mid in ('a', 'a.b', 'a-b_c', 'a' * 64):
@@ -184,6 +187,22 @@ INFO = 'description=One line.\nauthor=Someone\nlicense=MIT\n'
 CARD = {'category': 'interface', 'cover': 'pictures/cover.jpg', 'gallery': [{'file': 'pictures/1.jpg', 'caption': 'One'}]}
 PICS = {'pictures/cover.jpg': jpeg(), 'pictures/1.jpg': jpeg(1920, 1080)}
 RULES = {'id': 'demo', 'name': 'Demo', 'version': '1.0.0', 'logic': {'values': {'n': {}}, 'rules': [{'on': 'save.loaded', 'do': ['set n 1']}]}}
+
+
+
+def section(kind, body):
+    return bytes([kind, len(body)]) + body
+
+
+def module(imports=b'\1\4host\3now\0\0', exports=b'\2\6memory\2\0\4init\0\1', extra=b''):
+    """A small module: one call of the game's, its memory and one function going out."""
+    return (b'\0asm\1\0\0\0' + section(1, b'\1\x60\0\0') + (section(2, imports) if imports else b'') + section(3, b'\1\0') +
+            section(5, b'\1\1\1\2') + section(7, exports) + section(10, b'\1\2\0\x0b') + extra)
+
+
+WASM = module()
+WASM_JSON = {'id': 'demo', 'version': '1.0.0', 'script': 'main.wasm', 'requires': ['wasm-mods']}
+BUILD = 'build=clang 23.1.4: clang --target=wasm32 -O2 src/main.c -o main.wasm box.wasm\n'
 
 
 class Packages(unittest.TestCase):
@@ -415,6 +434,115 @@ class Packages(unittest.TestCase):
         self.refused('byte-order mark', self.lua(**{'mod.json': b'\xef\xbb\xbf{}'}))
         self.refused('the game knows', {'mod.json': dict(RULES, requires=['mod-rulez']), 'info.ini': INFO})
 
+    def wasm(self, info='', **more):
+        """A mod with a module, its source in src/."""
+        return {'mod.json': WASM_JSON, 'main.wasm': WASM, 'src/main.c': 'int x;\n', 'info.ini': INFO + BUILD + info, **more}
+
+    def linked(self, link):
+        files = self.wasm(f'source={link}\n')
+        del files['src/main.c']
+        return files
+
+    def test_a_webassembly_script(self):
+        e = self.package(self.wasm(**{'src/lib/util.h': '#pragma once\n', 'src/Makefile': 'all:\n'}))
+        self.assertEqual((e['kind'], e['install'], e['needs'], e['_old']), ('lua', 2, ['wasm-mods'], None))
+        self.assertNotIn('gamefiles', e)
+        self.assertEqual([f['name'] for f in e['files']], ['info.ini', 'main.wasm', 'mod.json'])   # players don't download src/
+        self.assertEqual(self.package(self.lua())['install'], 1)
+
+    def test_a_module_that_draws(self):
+        alone = dict(RULES, draw='box.wasm', requires=['wasm-mods'])
+        files = self.wasm(**{'mod.json': alone, 'box.wasm': WASM})
+        del files['main.wasm']
+        e = self.package(files)
+        self.assertEqual((e['kind'], e['install'], e['gamefiles'], e['needs']), ('romfs', 2, 'no', ['mod-rules', 'wasm-mods']))
+        both = dict(WASM_JSON, draw='box.wasm')
+        self.assertEqual(self.package(self.wasm(**{'mod.json': both, 'box.wasm': WASM}))['kind'], 'lua')
+        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, draw='main.wasm')}))
+        # a Lua script and a module that draws
+        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, script='main.lua', draw='main.wasm'), 'main.lua': LUA}))
+
+    def test_what_is_wrong_with_a_module(self):
+        self.refused('not a WebAssembly module', self.wasm(**{'main.wasm': b'MZ' + bytes(20)}))
+        self.refused('larger than 1 MB', self.wasm(**{'main.wasm': WASM + bytes(b.WASM_LIMIT)}))
+        for extra in (b'\x0b.debug_line', b'\x10sourceMappingURL'):
+            self.refused('has debug information', self.wasm(**{'main.wasm': module(extra=section(0, extra))}))
+        self.refused('does not use', self.wasm(**{'main.wasm': module(extra=section(0, b'\4junkMZ'))}))
+        self.package(self.wasm(**{'main.wasm': module(extra=section(0, b'\4name') + section(0, b'\x09producers'))}))
+        self.package(self.wasm(**{'main.wasm': module(imports=b'')}))
+        for data in (WASM[:-1], WASM + b'\1', WASM + b'\1\xff\xff\xff\xff\xff', WASM + b'\0\2\5a', WASM + section(99, b''),
+                     WASM + section(10, b'\0'), WASM + section(1, b'\0'), module(imports=b'\2\4host\3now\0\0'),
+                     module(exports=b'\3\6memory\2\0\4init\0\1')):
+            self.refused('cut off or damaged', self.wasm(**{'main.wasm': data}))
+        self.refused('asks for env.now', self.wasm(**{'main.wasm': module(imports=b'\1\3env\3now\0\0')}))
+        self.refused('asks for host.mem', self.wasm(**{'main.wasm': module(imports=b'\1\4host\3mem\2\0\1')}))
+        for exports in (b'\1\4init\0\1', b'\1\6memory\2\0'):
+            self.refused('must export', self.wasm(**{'main.wasm': module(exports=exports)}))
+        self.refused('must export', self.wasm(**{'main.wasm': WASM[:8]}))
+        self.refused('unexpected file', self.wasm(**{'a' * 59 + '.wasm': WASM}))
+        long = 'a' * 58 + '.wasm'
+        files = self.wasm(**{'mod.json': dict(WASM_JSON, script=long), long: WASM,
+                             'info.ini': INFO + BUILD.replace('main.wasm', long)})
+        del files['main.wasm']
+        self.package(files)
+        whole = json.dumps(WASM_JSON)
+        for a, c in (('main.wasm', '\\u006dain.wasm'), ('"script"', '"scrip\\u0074"'), ('wasm-mods', 'wasm\\u002dmods')):
+            self.refused('without escapes', self.wasm(**{'mod.json': whole.replace(a, c)}))
+        self.refused('neither as "script" nor as "draw"', self.wasm(**{'other.wasm': WASM}))
+        self.refused('not in the mod', self.wasm(**{'mod.json': dict(WASM_JSON, script='other.wasm')}))
+        self.refused('"draw" must name', self.wasm(**{'mod.json': dict(WASM_JSON, draw='main.lua')}))
+        self.refused('"draw" must name', self.wasm(**{'mod.json': dict(WASM_JSON, draw=['main.wasm'])}))
+        self.refused('one script', self.wasm(**{'main.lua': LUA}))
+        self.refused('"api": 2', self.wasm(**{'mod.json': dict(WASM_JSON, api=1)}))
+        self.refused('"requires": ."wasm-mods"', self.wasm(**{'mod.json': dict(WASM_JSON, requires=['game-events'])}))
+        self.refused('without a mod.ini', self.lua(**{'main.wasm': WASM}))
+        for name in ('Box.wasm', 'lib/main.wasm', 'main.dll', 'main.so', 'mods-built/main.dll'):
+            with self.subTest(name):
+                self.refused('unexpected file', self.wasm(**{name: WASM}))
+
+    def test_the_source_of_a_module(self):
+        sha = 'a1' * 20
+        commit = f'https://github.com/someone/mod/tree/{sha}'
+        self.assertEqual(self.package(self.linked(commit))['install'], 2)
+        for link in (commit + '/wasm', f'https://github.com/a/b/commit/{sha}', f'https://gitlab.com/a/b/c/-/tree/{sha}',
+                     f'https://codeberg.org/a/b/src/commit/{sha}/x'):
+            self.package(self.linked(link))
+        for link in ('https://github.com/a/b/tree/main', f'https://github.com/a/b/tree/main#{sha}', commit[:-1], commit + 'a',
+                     f'https://github.com/a/b/tree/main?at={sha}', f'https://github.com/a/b/tree/main/{sha}', commit + '?x=1',
+                     f'https://github.com/a/b/blob/main/{sha}/x.c', f'https://example.com/{sha}.zip', commit + '#x',
+                     f'https://github.com@example.com/a/b/tree/{sha}', commit.replace('https', 'http')):
+            with self.subTest(link):
+                self.refused('link to one commit', self.linked(link))
+        without = self.wasm()
+        del without['src/main.c']
+        self.refused('needs its source', without)
+        self.refused('not both', self.wasm(f'source={commit}\n'))
+        self.refused('build=', self.wasm(**{'info.ini': INFO}))
+        self.refused('not a text', self.wasm(**{'src/tool.exe': b'MZ\xff\xfe'}))
+        for c in ('\0', '\x1b[2K', '\b', '\u202e', '\u2066'):
+            self.refused('control character', self.wasm(**{'src/a.c': f'int a;{c}\n'}))
+        self.package(self.wasm(**{'src/a.c': '\tint a;   // \u00fc\n'}))
+        for build in ('build=clang\n', 'build=clang: clang src/main.c -o main.wasm\n', 'build=clang 23.1.4\n'):
+            self.refused("compiler's version", self.wasm(**{'info.ini': INFO + build}))
+        self.refused('link a larger source', self.wasm(**{'src/big.c': 'x' * b.SRC_LIMIT}))
+        self.refused('link a larger source', self.wasm(**{f'src/{i}.c': 'x' for i in range(b.SRC_FILES)}))
+        self.refused('Windows line endings', self.wasm(**{'src/a.c': 'a\r\n'}))
+        self.refused('belong to a mod with a .wasm', self.lua(**{'src/a.c': 'a'}))
+        self.refused('belong to a mod with a .wasm', self.lua(**{'info.ini': INFO + BUILD}))
+
+    def test_names_that_differ_only_in_case(self):
+        class Entry:   # as a folder of Linux lists them; Windows can't hold both
+            def __init__(self, name): self.name = name
+            def relative_to(self, _): return Path(self.name)
+            def is_symlink(self): return False
+            def is_dir(self): return self.name.endswith('b')
+            def is_file(self): return not self.is_dir()
+            def read_bytes(self): return b'x'
+        for names in (('src/main.c', 'src/Main.c'), ('src/lib', 'src/Lib')):
+            folder = mock.Mock(is_symlink=lambda: False, rglob=lambda _, n=names: [Entry(x) for x in n])
+            with self.assertRaisesRegex(ValueError, 'only in case'):
+                b.package_files(folder)
+
 
 class Lists(unittest.TestCase):
     def build(self, root):
@@ -437,7 +565,19 @@ class Lists(unittest.TestCase):
             _, errors = self.build(root)
         self.assertEqual(len(errors), 2, errors)
         self.assertIn('.gitattributes: only folders', errors[0])
-        self.assertIn('requires two, which is no Lua mod', errors[1])
+        self.assertIn('requires two, which is no mod with a script', errors[1])
+
+    def test_two_mods_with_the_same_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for mid in ('one', 'two'):
+                (root / 'mods' / mid / 'src').mkdir(parents=True)
+                for name, data in {'mod.json': json.dumps(dict(WASM_JSON, id=mid)).encode(), 'main.wasm': WASM,
+                                   'src/main.c': b'int x;\n', 'info.ini': (INFO + BUILD).encode()}.items():
+                    (root / 'mods' / mid / name).write_bytes(data)
+            mods, errors = self.build(root)
+            self.assertEqual(errors, ['mods/two: its script is the same file as that of one'])
+            self.assertNotIn('_module', b.lists(mods)[b.INDEX4])
 
     def test_a_mod_is_not_in_an_old_list_without_what_it_requires(self):
         with tempfile.TemporaryDirectory() as tmp:

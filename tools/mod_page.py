@@ -19,7 +19,7 @@ HTTPS = re.compile(r'https://[^\s"<>]+\Z')
 # doesn't have would keep the mod from everyone, so a name must be here: add it once xcx-recomp's
 # master has it.
 CAPABILITIES = ('flag-answers', 'game-events', 'mod-rules', 'patch-names', 'row-keys', 'setting-flags',
-                'setting-variants', 'settings-pages')
+                'setting-variants', 'settings-pages', 'wasm-mods')
 
 MOD_JSON_LIMIT = 65536      # what the game reads of a mod.json that names a script; plenty for the others
 TEXT_LIMIT = 65536          # a README or changelog, a collection
@@ -38,11 +38,12 @@ SHOWN_KEYS = {'id', 'name', 'version', 'scope', 'coop', 'applies', 'credits', 'c
 PAGE_KEYS = ('scope', 'coop', 'applies', 'depends', 'conflicts', 'credits', 'saves_need')
 # data for the game's tables, rules and flags; "script" makes the mod a Lua mod
 DATA_KEYS = {'features', 'options', 'flags', 'logic', 'regions', 'rewards', 'rows', 'sites'}
-OTHER_KEYS = {'script', 'api', 'requires', 'settings', 'saves_need', 'depends', 'conflicts', 'all_or_nothing',
+OTHER_KEYS = {'script', 'draw', 'api', 'requires', 'settings', 'saves_need', 'depends', 'conflicts', 'all_or_nothing',
               'game_versions'}
 CARD_KEYS = {'author', 'tagline', 'points', 'category', 'tags', 'cover', 'gallery', 'video', 'hue', 'links', 'text',
              'library', 'perf', 'perf_deck'}
 PICTURE_PATH = re.compile(r'(?:pictures|card)/(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:png|jpg)\Z')
+WASM_NAME = re.compile(r'[a-z0-9_-]{1,58}\.wasm\Z')   # the game's rule for a script's name (mod_package.c)
 COLLECTION_PATH = re.compile(r'collections/[a-z0-9_-][a-z0-9_.-]*\.json\Z')
 DOC_PATH = re.compile(r'(?:README|CHANGELOG)(?:\.([A-Za-z-]+))?\.md\Z')
 # names Windows keeps for devices, with any ending: git can't check out a repository that has one
@@ -355,8 +356,9 @@ def check_logic(logic):
             fail(f'{at} needs "do" or "else"')
 
 
-def check_mod_json(data, mid, script):
-    """A hosted mod's mod.json, checked. script: whether it is the mod's manifest (there is a main.lua and no mod.ini)."""
+def check_mod_json(data, mid, script, modules=()):
+    """A hosted mod's mod.json, checked. script: whether it is the manifest of a mod with a main.lua (there is no mod.ini).
+    modules: the names of the mod's .wasm files, each of which "script" or "draw" must name."""
     whole = read_json(data, 'mod.json', MOD_JSON_LIMIT)
     m = without_notes(whole)
     extra = sorted(k for k in m if k not in SHOWN_KEYS | DATA_KEYS | OTHER_KEYS)
@@ -364,7 +366,27 @@ def check_mod_json(data, mid, script):
         fail(f'mod.json has a key a mod of this library can\'t have: {", ".join(extra)}')
     if m.get('id', mid) != mid:
         fail('mod.json: "id" differs from the folder name')
-    if script != ('script' in m) or script and m['script'] != 'main.lua':
+    for k in ('script', 'draw'):
+        if isinstance(m.get(k), str) and m[k].endswith('.wasm') and m[k] not in modules:
+            fail(f'mod.json: "{k}" names {m[k]}, which is not in the mod\'s folder')
+    if 'draw' in m and m['draw'] not in modules:
+        fail('mod.json: "draw" must name a .wasm file of the mod')
+    unused = sorted(set(modules) - {v for v in (m.get('script'), m.get('draw')) if isinstance(v, str)})
+    if unused:
+        fail(f'mod.json names {", ".join(unused)} neither as "script" nor as "draw"')
+    if modules and 'wasm-mods' not in listed(m.get('requires', []), 'mod.json: "requires"', 32):
+        fail('mod.json needs "requires": ["wasm-mods"], so that a game without WebAssembly leaves the mod out')
+    if modules:   # the game compares these as they are written, without reading escapes such as \\u0061
+        for k in ('script', 'draw', 'requires', 'id'):
+            if k in m and not re.search(rb'"%s"\s*:\s*(?:"[^"\\]*"|\[[^\]\\]*\])' % k.encode(), data):
+                fail(f'mod.json: "{k}" must be written without escapes (\\)')
+    if m.get('script') in modules and m.get('script'):
+        if script:
+            fail('a mod has one script: main.lua or a .wasm')
+        if m.get('api', 2) != 2:
+            fail('mod.json: a .wasm script is "api": 2')
+        script = True
+    elif script != ('script' in m) or script and m['script'] != 'main.lua':
         fail('mod.json: "script": "main.lua" belongs to a mod with a main.lua and no mod.ini' if not script else
              'mod.json needs "script": "main.lua" (or add a mod.ini)')
     if 'api' in m and (not script or type(m['api']) is not int or m['api'] not in (1, 2)):

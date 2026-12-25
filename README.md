@@ -26,7 +26,7 @@ The older lists hold what the versions that read them can run:
   mod without them. Each mod it `requires` must be in them too.
 - A linked mod is in them unless it has a `needs=` or `gamefiles=no` line.
 - Every other mod is only in `index-4.json`, so **no released version can install it yet**: one with `api=2`, without a
-  script, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
+  script, with a `.wasm`, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
 
 ## Playing with mods
 
@@ -45,6 +45,7 @@ with a mod that adds missions or items can lose them when the mod is removed.
    |---|---|
    | `mod.ini`, `main.lua` | a Lua mod, `api=1` or `api=2`; a `mod.json` beside them may add its page and settings |
    | `mod.json` with `"script": "main.lua"`, `main.lua` | a Lua mod that also has rules, flags or other data |
+   | `mod.json` with `"script": "main.wasm"`, `"draw": "main.wasm"` or both, `main.wasm` and its source | a mod with a [WebAssembly module](#a-webassembly-module) |
    | `mod.json` | a mod of settings, rules, flags or collections, without a script |
 
    Without a `mod.ini`, `mod.json` needs a `version` of three numbers, like `"1.0.0"`. The formats are in xcx-recomp's docs:
@@ -68,7 +69,41 @@ with a mod that adds missions or items can lose them when the mod is removed.
    script again instead of editing them.
 
 Raise the version for every change, so players see the update. Scripts run sandboxed: no file, network or OS access.
-Compiled code (DLL or SO) is not accepted here.
+Native code (DLL or SO) is not accepted here.
+
+### A WebAssembly module
+
+A script, or a box drawn on the field, can be a `.wasm` file made from C or another language. The game makes a library of
+it on each player's PC, so the package has the `.wasm` and never a DLL or SO. The game's `docs/wasm-mods.md` says what a
+module can do and how to build one.
+
+A script in Lua can be read in a review, and a `.wasm` can't. So a mod with one also has:
+
+- **Its source**: in `src/`, as texts in UTF-8, or, when it is larger, behind a link to one commit: `source=` in `info.ini`,
+  such as `https://github.com/you/mod/tree/<40 digits>` (also gitlab.com and codeberg.org). A link to a branch or tag is
+  refused, since what it shows can change. Players don't download `src/`. Its file and folder names are of A-Z a-z 0-9 `_` `-`
+  `.` and don't start with a dot.
+- **How it is built**: `build=` in `info.ini`, with the compiler, its version and the command that makes the file, in one line
+  of at most 600 bytes. Build without debug information, which holds the name of your folder, so that others get the same file:
+  `-Wl,--strip-all` in C, `-C strip=symbols` in Rust.
+
+```ini
+description=Counts what you defeat, and says so at every tenth.
+author=Your name
+license=MIT
+build=clang 23.1.4: clang --target=wasm32 -O2 -nostdlib -ffreestanding -I <xcx-recomp>/tools/wasm_mod -Wl,--no-entry,--strip-all,-z,stack-size=8192,--max-memory=131072 src/main.c -o main.wasm
+```
+
+`mod.json` has `"requires": ["wasm-mods"]` and no `author` (that is in `info.ini`), and no `mod.ini` stands beside it. A mod has one script: `main.lua` or a `.wasm`.
+Before you open the pull request, try the mod in the game. That also shows what the check here doesn't look at, such as calls the
+game doesn't have.
+
+**In review** the source and the `build=` line are read first. Then the module is built again, in a container or virtual machine
+that is thrown away, since the line and the files it uses are a stranger's. The result is compared with the `.wasm` of the pull
+request, byte for byte.
+
+Such a mod is only in `index-4.json`, with `"install": 2`. A game or XCX Setup that can't use a `.wasm` shows it as a mod for
+a newer version and doesn't download it. None is listed before a release that runs these mods is out.
 
 ### The mod's page
 
@@ -112,6 +147,7 @@ The mod may also hold:
 | `pictures/`, `card/` | the pictures the card and these texts show, and no others. In a text, a picture is a line of its own, `![caption](pictures/storm.jpg)`; one from another site is refused |
 | `collections/<id>.json` | up to 4 shelves of mods for the catalog, such as `{"format": 1, "id": "calm", "name": "Calm nights", "pitch": "...", "mods": ["weather-front"]}`, with 1 to 64 mods |
 | `LICENSE` or `LICENSE.txt` | |
+| `src/` | the source of a `.wasm`, [as above](#a-webassembly-module) |
 
 Limits:
 
@@ -123,7 +159,9 @@ Limits:
 | All pictures of a mod | 4 MB |
 | Picture names | lower case, `.png` or `.jpg`, 96 characters with the folder; no names Windows keeps (`aux`, `con`, `nul`) |
 | `main.lua`, `mod.json` | 64 KB each; `main.lua` returns a table with the functions `init` and `shutdown` |
-| Files | 48, none empty; texts with LF line endings |
+| A `.wasm` | 1 MB; a name of a-z 0-9 `_` `-`, 58 characters before the ending |
+| `src/` | 32 files, 256 KB together |
+| Files | 48 besides `src/`, none empty; texts with LF line endings |
 
 This repository keeps every version of a picture forever, which is why they are smaller than what the game would take.
 

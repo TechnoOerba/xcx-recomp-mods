@@ -34,11 +34,13 @@ Two kinds of entry:
 A package is mods/<id>/ with info.ini, which only this list reads, and one of:
   mod.ini + main.lua   a Lua mod, maybe with a mod.json for its page and settings
   mod.json + main.lua  a Lua mod whose mod.json names the script; it may also have rules, flags and the like
+  mod.json + x.wasm    a mod whose mod.json names a WebAssembly module as its "script", its "draw" or both
   mod.json             a mod of settings, rules, flags or collections, without a script (kind "romfs": it is switched
                        in the same list as a game-file mod)
 and the files its page uses: README.md, CHANGELOG.md, their translations, pictures/, card/, collections/. The checks
 follow the game's own loader (runtime/mod_package.c in xcx-recomp) and tools/mod_page.py. Native providers (provider.ini,
-native/) are not accepted here: they are trusted code and need a review of their own. Nor is romfs/: files made for the
+native/) are not accepted here: they are trusted code and need a review of their own. A .wasm is not, since the game runs
+it in a sandbox, but nobody can read one: its source comes with it, in src/ or as a link to one commit (check_source). Nor is romfs/: files made for the
 game's own stay on their author's page.
 
 An entry of links/ may have a folder links/<id>/ with cover.jpg (or .png) and 1.jpg to 8.jpg, shown before the mod is
@@ -59,13 +61,23 @@ INDEX = ROOT / 'index.json'
 INDEX3 = ROOT / 'index-3.json'
 INDEX4 = ROOT / 'index-4.json'
 INSTALL = 1   # the ways to install an entry of index-4.json; raised when one is added that its readers don't know
+INSTALL_WASM = 2   # 1 and a .wasm among the files: a reader of 1 alone refuses the file, and says a newer game has the mod
 ID, VERSION = page.ID, page.VERSION
 MANIFEST_KEYS = {'id', 'api', 'language', 'version', 'name', 'requires', 'coop'}
 DESCRIPTIONS = {f'description.{lang}' for lang in page.LANGS}
 TEXT_LIMITS = {'author': 63, 'description': 399, 'notes': 599, 'homepage': 199, 'license': 199}   # bytes the game keeps
-INFO_KEYS = {'description', 'author', 'license', 'homepage'} | DESCRIPTIONS
+INFO_KEYS = {'description', 'author', 'license', 'homepage', 'source', 'build'} | DESCRIPTIONS
 SOURCE_LIMIT = 65536
 MANIFEST_LIMIT = 4096
+WASM_LIMIT = 1 << 20        # as the game's (runtime/wasm_check.c)
+SRC_LIMIT = 256 * 1024      # all of src/ together; a larger source is linked
+SRC_FILES = 32
+SRC_PATH = re.compile(r'src/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\Z')
+# a page of one commit, which can't change: the digits right after the word, on sites that show nothing else there
+COMMIT = re.compile(r'https://(?:github\.com/[\w.-]+/[\w.-]+/(?:tree|blob|commit)|gitlab\.com/[\w.-]+(?:/[\w.-]+)+/-/(?:tree|blob|commit)|'
+                    r'codeberg\.org/[\w.-]+/[\w.-]+/src/commit)/[0-9a-f]{40}(?:/[\w./-]*)?\Z', re.ASCII)
+SECTIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11)   # of a module, in their order; each at most once
+CUSTOM = (b'name', b'producers', b'target_features')   # those with a name that compilers write
 LINKS = ROOT / 'links'
 POINT_KEY = re.compile(r'point\.([1-6])(?:\.([A-Za-z-]+))?\Z')   # the lines of a linked mod's Overview, one language each
 LINK_KEYS = {'name', 'version', 'description', 'author', 'license', 'homepage', 'url', 'sha256', 'size', 'notes',
@@ -83,6 +95,7 @@ LINK_URL_LIMIT = 399   # bytes the game keeps of a url (mod_library.c); a longer
 HTTPS = page.HTTPS
 OLD_FILES = {'mod.ini', 'main.lua', 'info.ini', 'README.md', 'LICENSE', 'LICENSE.txt'}   # what older managers install
 CODE_FILES = OLD_FILES - {'README.md'} | {'mod.json'}
+MODULE = '_module'    # a key of an entry while it is built: the SHA-256 of its script, when that is a .wasm
 OLD = '_old'          # a key of an entry while it is built: its form in index.json and index-3.json, None when it has none
 
 
@@ -115,25 +128,28 @@ def read_kv(path, keys, limit):
 
 def package_files(folder):
     """{path below the folder: bytes} of a package; names that are no part of one are refused."""
-    out = {}
+    out, spelled = {}, {}
     if folder.is_symlink():
         raise ValueError('the folder is a link')
     for p in sorted(folder.rglob('*'), key=lambda p: p.relative_to(folder).as_posix()):   # one order on every system
         name = p.relative_to(folder).as_posix()
         if p.is_symlink() or not (p.is_dir() or p.is_file()):
             raise ValueError(f'{name} is not a plain file')
+        if spelled.setdefault(name.lower(), name) != name:
+            raise ValueError(f'{name} and {spelled[name.lower()]} differ only in case: Windows keeps one of them')
         if p.is_dir():
             continue
-        if not (name in CODE_FILES or page.doc_lang(name) or page.PICTURE_PATH.match(name) or
-                page.COLLECTION_PATH.match(name)) or len(name) > page.PATH_LIMIT:
+        known = (name in CODE_FILES or page.doc_lang(name) or page.PICTURE_PATH.match(name) or
+                 page.COLLECTION_PATH.match(name) or page.WASM_NAME.match(name) or SRC_PATH.match(name))
+        if not known or len(name) > page.PATH_LIMIT:
             raise ValueError(f'unexpected file: {name}')
         page.check_name(name)
         out[name] = p.read_bytes()
         if not out[name]:
             raise ValueError(f'{name} is empty')
-        if not name.endswith(('.png', '.jpg')) and b'\r' in out[name]:   # git stores LF, and the hash is of what git stores
+        if not name.endswith(('.png', '.jpg', '.wasm')) and b'\r' in out[name]:   # git stores LF, and the hash is of what git stores
             raise ValueError(f'{name} has Windows line endings: save it with LF')
-        if len(out) > page.FILES_LIMIT:
+        if sum(not n.startswith('src/') for n in out) > page.FILES_LIMIT:   # what players download
             raise ValueError(f'more than {page.FILES_LIMIT} files')
     return out
 
@@ -218,6 +234,102 @@ def check_mod_ini(folder, mid):
     return m
 
 
+def check_module(data, name):
+    """The outline of a module: its sections in their order, imports from the game alone, and memory and a function going
+    out. Of the sections that only describe it, those compilers write are allowed. Debug information holds the folder it was
+    built in, so nobody else could build the same file from the source. Which calls there are, and the code itself, are the
+    game's to check (runtime/wasm_check.c)."""
+    if len(data) > WASM_LIMIT:
+        raise ValueError(f'{name} is larger than 1 MB, the most the game takes')
+    if data[:8] != b'\0asm\1\0\0\0':
+        raise ValueError(f'{name} is not a WebAssembly module (version 1)')
+    damaged = ValueError(f'{name} is cut off or damaged')
+
+    def number(at, end):   # an unsigned LEB128 of at most 32 bits, and where it ends
+        value = 0
+        for i in range(5):
+            if at + i >= end:
+                break
+            value |= (data[at + i] & 127) << 7 * i
+            if data[at + i] < 128:
+                return value, at + i + 1
+        raise damaged
+
+    def word(at, end):   # a name, and where it ends
+        size, at = number(at, end)
+        if at + size > end:
+            raise damaged
+        return data[at:at + size], at + size
+    at, last, out = 8, -1, []
+    while at < len(data):
+        kind = data[at]
+        size, at = number(at + 1, len(data))
+        end = at + size
+        if end > len(data):
+            raise damaged
+        if kind == 0:
+            what, _ = word(at, end)
+            if what.startswith(b'.debug_') or what in (b'sourceMappingURL', b'external_debug_info'):
+                raise ValueError(f'{name} has debug information, with the folder it was built in. Build it without, so that '
+                                 'others get the same file: -Wl,--strip-all in C, -C strip=symbols in Rust')
+            if what not in CUSTOM:
+                raise ValueError(f'{name} has a section {what[:40]!r}, which the game does not use: strip it')
+        else:
+            if kind not in SECTIONS or SECTIONS.index(kind) <= last:
+                raise damaged
+            last = SECTIONS.index(kind)
+            if kind in (2, 7):
+                count, p = number(at, end)
+                for _ in range(count):
+                    if kind == 7:   # exports
+                        what, p = word(p, end)
+                        if p >= end:
+                            raise damaged
+                        out.append((data[p], what))
+                        _, p = number(p + 1, end)
+                        continue
+                    where, p = word(p, end)
+                    what, p = word(p, end)
+                    if where != b'host' or p >= end or data[p] != 0:
+                        raise ValueError(f'{name} asks for {where[:40].decode("utf-8", "replace")}.'
+                                         f'{what[:40].decode("utf-8", "replace")}, which the game does not have')
+                    _, p = number(p + 1, end)
+        at = end
+    if (2, b'memory') not in out or not any(k == 0 for k, _ in out):
+        raise ValueError(f'{name} must export its memory and a function the game calls')
+
+
+def check_source(files, modules, info):
+    """What a reviewer needs of a mod with .wasm files: the source, in src/ or behind a link that can't change, and how the
+    files are built from it. src/ is not in the lists, so players don't download it."""
+    src = {n: d for n, d in files.items() if n.startswith('src/')}
+    if not modules:
+        if src or info.get('source') or info.get('build'):
+            raise ValueError('src/, source= and build= belong to a mod with a .wasm file')
+        return
+    for n in modules:
+        check_module(files[n], n)
+    if bool(src) == bool(info.get('source')):
+        raise ValueError('a mod with a .wasm file needs its source: in src/, or in info.ini as source=, not both')
+    if info.get('source'):
+        page.text(info['source'], 'source', 256)
+        if not COMMIT.match(info['source']):
+            raise ValueError('source must be a link to one commit on github.com, gitlab.com or codeberg.org, with its 40 '
+                             'digits, such as https://github.com/you/mod/tree/<commit>: what a branch or tag shows can change')
+    build = page.text(info.get('build', ''), 'info.ini: build= (the compiler with its version, and the command)', 600)
+    if not re.search(r'[0-9]+\.[0-9]', build) or any(n not in build for n in modules):
+        raise ValueError(f'info.ini: build= needs the compiler\'s version and the command that makes {", ".join(modules)}')
+    if len(src) > SRC_FILES or sum(map(len, src.values())) > SRC_LIMIT:
+        raise ValueError(f'src/ may hold {SRC_FILES} files and {SRC_LIMIT // 1024} KB; link a larger source with source=')
+    for n, data in src.items():
+        try:
+            body = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(f'{n} is not a text in UTF-8') from None
+        if page.CONTROL.search(body.replace('\n', '').replace('\t', '')):   # it would read otherwise than it compiles
+            raise ValueError(f'{n} has a control character, or a mark that reorders what is shown')
+
+
 def check_package(folder):
     mid = folder.name
     if not ID.match(mid):
@@ -225,6 +337,9 @@ def check_package(folder):
     page.check_name(mid)
     files = package_files(folder)
     ini, lua, mj = 'mod.ini' in files, 'main.lua' in files, 'mod.json' in files
+    modules = sorted(n for n in files if n.endswith('.wasm') and '/' not in n)
+    if ini and modules:
+        raise ValueError('a .wasm file is named by mod.json, in a mod without a mod.ini')
     if 'info.ini' not in files:
         raise ValueError('info.ini is missing')
     if not ini and not mj:
@@ -232,7 +347,7 @@ def check_package(folder):
     if ini and not lua:
         raise ValueError('main.lua is missing')
     m = check_mod_ini(folder, mid) if ini else {}
-    j = page.check_mod_json(files['mod.json'], mid, lua and not ini) if mj else {}
+    j = page.check_mod_json(files['mod.json'], mid, lua and not ini, modules) if mj else {}
     if ini and mj:
         # the game reads these only of a mod that is on in the game-file mods' list, which one with a mod.ini isn't
         dead = sorted(k for k in j if k in page.DATA_KEYS | {'requires', 'all_or_nothing', 'game_versions'})
@@ -248,8 +363,9 @@ def check_package(folder):
         raise ValueError('mod.json needs a "version"')
     if not ini and len(mid) > 63:   # what the game keeps of the id for a mod.json's flags and rules
         raise ValueError('the id of a mod without a mod.ini has at most 63 characters')
-    if not lua and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
-        raise ValueError('the mod does nothing: no main.lua, and a mod.json without settings, logic, flags or the like')
+    script = lua or 'script' in j
+    if not script and 'draw' not in j and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
+        raise ValueError('the mod does nothing: no script, and a mod.json without settings, logic, flags or the like')
     if lua:
         src = files['main.lua']
         if not src or len(src) > SOURCE_LIMIT or src[:1] == b'\x1b':
@@ -262,6 +378,7 @@ def check_package(folder):
             raise ValueError(f'{n} is larger than {page.TEXT_LIMIT} bytes')
     info = read_kv(folder / 'info.ini', INFO_KEYS, INFO_LIMIT)
     check_texts(info, ('description', 'author', 'license'))
+    check_source(files, modules, info)
     card = j.get('card', {})
     gallery = page.gallery(card.get('gallery', []), 'card.gallery')
     if len(set(gallery)) != len(gallery):
@@ -271,24 +388,26 @@ def check_package(folder):
     if sum(1 for n in files if n.startswith('collections/')) > 4:
         raise ValueError('collections/ may hold at most 4 files')
     check_pictures(files, card.get('cover'), gallery, shown)
-    entry = {'id': mid, 'kind': 'lua' if lua else 'romfs', 'name': m.get('name') or j.get('name') or mid,
+    entry = {'id': mid, 'kind': 'lua' if script else 'romfs', 'name': m.get('name') or j.get('name') or mid,
              'version': m.get('version') or j['version'], 'requires': m['requires'].split(',') if m.get('requires') else [],
              'description': info['description'], 'author': info['author'], 'license': info['license'],
              'homepage': info.get('homepage', ''), 'path': f'mods/{mid}'}
     old = None
     if ini and m['api'] == '1' and 'coop' not in m and set(j) <= page.SHOWN_KEYS:
         old = dict(entry, files=[file_entry(n, d) for n, d in files.items() if n in OLD_FILES])
-    entry['files'] = [file_entry(n, d) for n, d in files.items()]
-    if not lua:
+    entry['files'] = [file_entry(n, d) for n, d in files.items() if not n.startswith('src/')]
+    if not script:
         entry['gamefiles'] = 'no'
+    if j.get('script') in modules:
+        entry[MODULE] = hashlib.sha256(files[j['script']]).hexdigest()
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
-    return finish(entry, old, page.needs(j, lua), page.page_of({**coop, **j}, descriptions(info)),
-                  pictures(f'mods/{mid}', files, card.get('cover'), gallery))
+    return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
+                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_WASM if modules else INSTALL)
 
 
-def finish(entry, old, needs, shown, pics):
+def finish(entry, old, needs, shown, pics, install=INSTALL):
     """An entry of index-4.json, with its form in the older lists beside it."""
-    entry.update(install=INSTALL, needs=needs)
+    entry.update(install=install, needs=needs)
     if pics:
         entry['pictures'] = pics
     if shown:
@@ -387,6 +506,8 @@ def check_link(path):
         shown['saves_need'] = {'which': m['saves_need']}
     pics = pictures(f'links/{mid}', files, cover, gallery)
     needs = page.check_needs([n for n in m.get('needs', '').split(',') if n], 'needs')
+    if 'wasm-mods' in needs:
+        raise ValueError('needs: a linked mod can\'t bring a .wasm; host the mod here (README.md, "A WebAssembly module")')
     shown = page.page_of(shown, descriptions(m))
 
     def done(entry):
@@ -474,7 +595,11 @@ def build():
     for m in mods:
         for r in m['requires']:
             if r not in scripts:
-                errors.append(f'mods/{m["id"]}: requires {r}, which is no Lua mod of this repository')
+                errors.append(f'mods/{m["id"]}: requires {r}, which is no mod with a script in this repository')
+    first = {}
+    for m in mods:   # the game runs one of two mods with the same script
+        if MODULE in m and first.setdefault(m[MODULE], m['id']) != m['id']:
+            errors.append(f'mods/{m["id"]}: its script is the same file as that of {first[m[MODULE]]}')
     old = {m['id'] for m in mods if m[OLD]}
     while True:   # a mod the older lists have needs those it requires there too
         lost = {m['id'] for m in mods if m['id'] in old and not set(m['requires']) <= old}
@@ -499,7 +624,7 @@ def lists(mods):
     old = [m[OLD] for m in mods if m[OLD]]
     return {INDEX: dump({'format': 2, 'mods': [m for m in old if for_every_manager(m)]}),
             INDEX3: dump({'format': 3, 'mods': old}),
-            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k != OLD} for m in mods]})}
+            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE)} for m in mods]})}
 
 
 def main():
