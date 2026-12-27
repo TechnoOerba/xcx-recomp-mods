@@ -7,7 +7,7 @@
    "name": "Cut Content Restoration",
    "version": "1",
    "requires": [],
-   "description": "Restores dozens of unused missions, weapons, arts and Skells.",
+   "description": "Brings back missions, weapons, arts and Skells that the game has but never used.",
    "author": "threethan",
    "license": "",
    "homepage": "https://gamebanana.com/mods/607445",
@@ -16,7 +16,22 @@
    "size": 4117495,
    "notes": "Uses the mod's game data files; its Switch code plugin (exefs) is not needed on XCX Recomp. Changes data loaded at boot, so restart the game after turning it on or off. Missions or items it adds may vanish from a save made with it if it is removed.",
    "install": 1,
-   "needs": []
+   "needs": [],
+   "about": {
+    "card": {
+     "category": [
+      "story"
+     ],
+     "points": [
+      "More than a dozen support missions that were left out of the game, and four Time Attacks: one that was cut and three by the mod's author.",
+      "The Time Attacks open as the story goes on. They have no leaderboards or special rewards.",
+      "Seven alternate level 60 Skells. Seven of the mod's support missions give their blueprints; build them at the AM terminal.",
+      "Multiguns up to the highest tiers, two arts, and a piece of music that some enemies now fight to.",
+      "If you remove the mod, you keep the weapons, Skells and rewards you got. Its missions, shop items, blueprints and arts go away.",
+      "The missions' titles are in English only. In another game language, some of their text is missing."
+     ]
+    }
+   }
   },
   {
    "id": "fhav6x-tweaks",
@@ -110,7 +125,10 @@
    ],
    "notes": "Nexus Mods allows downloads only from its own page, so Install opens the page and asks for the files you downloaded. Take All tweaks, or only the options you want; the options together are not all of All tweaks. All tweaks is a whole common.bdat; the options are single bdat tables that the game merges into its own at start-up, which needs an XCX Recomp build with the bdat merge. Restart the game after turning a part on or off.",
    "install": 1,
-   "needs": []
+   "needs": [],
+   "about": {
+    "coop": "never"
+   }
   },
   {
    "id": "hello",
@@ -158,7 +176,22 @@
    "size": 11726561,
    "notes": "Model replacement; applies the next time Tatsu's model loads.",
    "install": 1,
-   "needs": []
+   "needs": [],
+   "about": {
+    "saves_need": {
+     "which": "none"
+    },
+    "card": {
+     "category": [
+      "visuals"
+     ],
+     "points": [
+      "Tatsu's main model is swapped for a potato, one the game already has.",
+      "Its author made it to prove that a model can be imported into this game.",
+      "The potato appears the next time you start the game."
+     ]
+    }
+   }
   }
  ]
 }
