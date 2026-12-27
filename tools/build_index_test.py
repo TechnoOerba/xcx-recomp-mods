@@ -116,6 +116,19 @@ class Links(unittest.TestCase):
         for name, data in files.items():
             (folder / (name.strip('_') + '.jpg')).write_bytes(data)
 
+    def test_points(self):
+        url = f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
+        two = 'point.2=Second.\npoint.1=First.\n'
+        e = self.link(TOP + url + two + 'point.1.de=Eins.\npoint.2.de=Zwei.\ndescription.de=Eine Zeile.\n')
+        self.assertEqual(e['about']['card'], {'points': ['First.', 'Second.'],
+                                              'text': {'de': {'points': ['Eins.', 'Zwei.'], 'tagline': 'Eine Zeile.'}}})
+        self.assertNotIn('about', e['_old'])
+        self.link(TOP + url + ''.join(f'point.{i}={"x" * 160}\n' for i in range(1, 7)))
+        for bad in ('point.7=x\n', 'point.0=x\n', 'point.2=x\n', 'point.1=' + 'x' * 161 + '\n', 'point.1=\n',
+                    'point.1.xx=x\n', two + 'point.1.de=Eins.\n', 'point.1.de=Eins.\n', 'point.1=a\npoint.1=b\n'):
+            with self.subTest(bad):
+                self.refused(TOP + url + bad)
+
     def test_pictures_category_and_translations(self):
         self.pictures(cover=jpeg(), _1=jpeg(1920, 1080), _2=jpeg())
         url = f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
@@ -130,6 +143,15 @@ class Links(unittest.TestCase):
         self.refused(TOP + url + 'category=weapons\n')
         (self.dir / 'example' / '2.jpg').rename(self.dir / 'example' / '3.jpg')
         self.refused(TOP + url + 'pictures_from=Someone\n')   # 1, 3
+
+    def test_co_op_and_saves(self):
+        url = f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
+        self.assertNotIn('about', self.link(TOP + url))
+        e = self.link(TOP + url + 'coop=never\nsaves_need=none\n')
+        self.assertEqual(e['about'], {'coop': 'never', 'saves_need': {'which': 'none'}})
+        self.assertNotIn('about', e['_old'])   # the older lists have the mod as before
+        for bad in ('coop=local\n', 'coop=\n', 'saves_need=every\n'):
+            self.refused(TOP + url + bad)
 
     def test_no_game_files_or_a_newer_game_is_only_in_index_4(self):
         url = f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
@@ -199,6 +221,7 @@ class Packages(unittest.TestCase):
         page = {'version': 2, 'id': 'options', 'title': 'Demo',
                 'fields': [{'id': 'on', 'label': 'On', 'type': 'bool', 'default': True}]}
         self.assertEqual(self.package(self.lua(**{'mod.ini': INI % 1 + 'coop=local\n'}))['about'], {'coop': 'local'})
+        self.assertEqual(self.package(self.lua(**{'mod.ini': INI % 1 + 'coop=never\n'}))['about'], {'coop': 'never'})
         self.refused('no init function', self.lua(**{'main.lua': 'return {}'}))
         for files in (self.lua('2'), self.lua(**{'mod.ini': INI % 1 + 'coop=local\n'}),
                       self.lua(**{'mod.json': {'settings': page}})):

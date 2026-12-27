@@ -164,7 +164,11 @@ More optional lines:
 |---|---|
 | `category=gear,visuals` | the catalog's categories, [as above](#the-mods-page) |
 | `description.ru=` and the like | the description in another language, 160 bytes |
+| `point.1=` to `point.6=` | the Overview of the mod's page in the catalog: one fact a line, 160 bytes each. Write it in your own words; the author's text needs their OK |
+| `point.1.zh-Hans=` and the like | the same line in another language: all of them, or none |
 | `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: flag-answers, game-events, mod-rules, patch-names, row-keys, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json` |
+| `saves_need=none` | saves keep working without the mod: its card says **Save safe**. Only when that is known, not guessed |
+| `coop=never` | the mod isn't for co-op: its page in the catalog says so, and the game keeps it out of co-op rooms |
 | `gamefiles=no` | the zip has no `romfs/`: a `mod.json` and the files of its page, nothing else. Such a mod can't bring a script |
 | `pictures_from=` | whose the pictures below are, and where they allow their use here |
 
