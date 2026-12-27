@@ -29,7 +29,20 @@
       "Multiguns up to the highest tiers, two arts, and a piece of music that some enemies now fight to.",
       "If you remove the mod, you keep the weapons, Skells and rewards you got. Its missions, shop items, blueprints and arts go away.",
       "The missions' titles are in English only. In another game language, some of their text is missing."
-     ]
+     ],
+     "text": {
+      "zh-Hans": {
+       "points": [
+        "十多个被游戏舍弃的支援要务，以及四个计时挑战要务：一个是被删减的，三个由模组作者制作。",
+        "计时挑战要务会随剧情进展开放，没有排行榜，也没有特别奖励。",
+        "七种60级的另一款机偶。模组的七个支援要务会给出设计图，再到武装公司制造。",
+        "直至最高等级的复合枪、两种战技，以及部分敌人使用的一首战斗曲。",
+        "移除模组后，已获得的武器、机偶和奖励会保留；它的要务、商店物品、设计图和战技会消失。",
+        "要务的标题只有英语。使用其他游戏语言时，部分文本会缺失。"
+       ],
+       "tagline": "让游戏中存在却从未使用的要务、武器、战技和机偶重新登场。"
+      }
+     }
     }
    }
   },
@@ -189,7 +202,17 @@
       "Tatsu's main model is swapped for a potato, one the game already has.",
       "Its author made it to prove that a model can be imported into this game.",
       "The potato appears the next time you start the game."
-     ]
+     ],
+     "text": {
+      "zh-Hans": {
+       "points": [
+        "塔兹的主要模型被换成一颗土豆，用的是游戏中已有的土豆模型。",
+        "模组作者制作它，是为了证明可以把模型导入这款游戏。",
+        "下次启动游戏后，就会看到土豆。"
+       ],
+       "tagline": "塔兹变成了一颗真正的土豆。"
+      }
+     }
     }
    }
   }
