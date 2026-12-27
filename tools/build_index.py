@@ -67,8 +67,10 @@ INFO_KEYS = {'description', 'author', 'license', 'homepage'} | DESCRIPTIONS
 SOURCE_LIMIT = 65536
 MANIFEST_LIMIT = 4096
 LINKS = ROOT / 'links'
+POINT_KEY = re.compile(r'point\.([1-6])(?:\.([A-Za-z-]+))?\Z')   # the lines of a linked mod's Overview, one language each
 LINK_KEYS = {'name', 'version', 'description', 'author', 'license', 'homepage', 'url', 'sha256', 'size', 'notes',
-             'download', 'page', 'file', 'archive', 'gamefiles', 'category', 'needs', 'pictures_from'} | DESCRIPTIONS
+             'download', 'page', 'file', 'archive', 'gamefiles', 'category', 'needs', 'pictures_from', 'coop',
+             'saves_need'} | DESCRIPTIONS
 PART_FIELDS = {'name', 'description', 'url', 'page', 'file', 'sha256', 'size', 'includes'}
 PART_KEY = re.compile(r'part\.([a-z][a-z0-9-]{0,31})\.([a-z0-9]+)\Z')   # the part id as PART_ID
 LINK_LIMIT = 16384
@@ -101,7 +103,9 @@ def read_kv(path, keys, limit):
             continue
         key, sep, value = line.partition('=')
         part = PART_KEY.match(key) if keys is LINK_KEYS else None
-        if not sep or key not in keys and not (part and part.group(2) in PART_FIELDS):
+        point = POINT_KEY.match(key) if keys is LINK_KEYS else None
+        known = key in keys or part and part.group(2) in PART_FIELDS or point and point.group(2) in (None, *page.LANGS)
+        if not sep or not known:
             raise ValueError(f'{path.name}: unknown or malformed line {line!r}')
         if key in out:
             raise ValueError(f'{path.name}: {key} appears twice')
@@ -137,6 +141,22 @@ def package_files(folder):
 def descriptions(m):
     """{language: description} of an info.ini or links/<id>.ini; the catalog shows one where it shows a tagline."""
     return {k.partition('.')[2]: page.text(v, k, 160) for k, v in m.items() if k in DESCRIPTIONS and v}
+
+
+def points(m):
+    """{language: lines} of a links/<id>.ini's point.1 to point.6, 'en' for the ones without a language. A language has
+    the lines of the English ones or none."""
+    out = {}
+    for key, value in m.items():
+        p = POINT_KEY.match(key)
+        if p:
+            out.setdefault(p.group(2) or 'en', {})[int(p.group(1))] = page.text(value, key, 160)
+    for lang, got in out.items():
+        if sorted(got) != list(range(1, len(got) + 1)):
+            raise ValueError(f'the points ({lang}) are numbered 1, 2, 3 without a gap')
+        if len(got) != len(out.get('en', {})):
+            raise ValueError(f'the points ({lang}) are not as many as the English ones')
+    return {lang: [got[i] for i in sorted(got)] for lang, got in out.items()}
 
 
 def check_texts(m, needed):
@@ -186,8 +206,8 @@ def check_mod_ini(folder, mid):
         raise ValueError('mod.ini id differs from the folder name')
     if m.get('api') not in ('1', '2') or m.get('language') != 'lua55-basic-v1':
         raise ValueError('mod.ini needs api=1 or api=2, and language=lua55-basic-v1')
-    if m.get('coop') not in (None, 'shared', 'local'):
-        raise ValueError('mod.ini coop must be shared or local')
+    if m.get('coop') not in (None, 'shared', 'local', 'never'):
+        raise ValueError('mod.ini coop must be shared, local or never')
     if not VERSION.match(m.get('version', '')) or len(m['version']) > 31:
         raise ValueError('mod.ini version must be three numbers, like 1.0.0')
     name = m.get('name', mid)
@@ -351,6 +371,20 @@ def check_link(path):
     shown = {'card': {'category': m['category'].split(',')}} if m.get('category') else {}
     if shown:
         page.categories(shown['card']['category'])
+    lines = points(m)
+    if lines:
+        card = shown.setdefault('card', {})
+        card['points'] = lines.pop('en')
+        if lines:
+            card['text'] = {lang: {'points': got} for lang, got in lines.items()}
+    if m.get('coop') not in (None, 'never'):
+        raise ValueError('coop may only be never (the mod is not for co-op)')
+    if m.get('saves_need') not in (None, 'none'):
+        raise ValueError('saves_need may only be none (saves keep working without the mod)')
+    if m.get('coop'):
+        shown['coop'] = m['coop']
+    if m.get('saves_need'):
+        shown['saves_need'] = {'which': m['saves_need']}
     pics = pictures(f'links/{mid}', files, cover, gallery)
     needs = page.check_needs([n for n in m.get('needs', '').split(',') if n], 'needs')
     shown = page.page_of(shown, descriptions(m))

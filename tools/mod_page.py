@@ -246,7 +246,7 @@ def check_credits(v):
 
 def check_saves_need(v):
     keys(v, 'saves_need', ('which', 'flag', 'text'))
-    one_of(v.get('which'), 'saves_need.which', ('every', 'new', 'marked'))
+    one_of(v.get('which'), 'saves_need.which', ('every', 'new', 'marked', 'none'))
     if (v['which'] == 'marked') != ('flag' in v):
         fail('saves_need.flag belongs to "which": "marked", which needs it')
     if 'flag' in v:
@@ -377,7 +377,7 @@ def check_mod_json(data, mid, script):
         if k in m:
             one_of(m[k], f'mod.json: "{k}"', w)
     if 'coop' in m:
-        one_of(m['coop'], 'mod.json: "coop"', ('shared', 'local') if script else ('both', 'shared', 'local'))
+        one_of(m['coop'], 'mod.json: "coop"', ('shared', 'local', 'never') if script else ('both', 'shared', 'local', 'never'))
     if 'card' in m:
         check_card(m['card'])
     for k in ('depends', 'conflicts'):
