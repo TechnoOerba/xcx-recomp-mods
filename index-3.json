@@ -22,7 +22,7 @@
    "name": "Tweaks mod",
    "version": "1.0",
    "requires": [],
-   "description": "Quality-of-life tweaks: Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting and more multi-guns.",
+   "description": "Quality-of-life tweaks: augment chances shown as numbers, Skells in time attack and support missions, larger storage probes, stronger treasure sensors, more appendage targeting and more multi-guns.",
    "author": "Fhav6X",
    "license": "",
    "homepage": "https://www.nexusmods.com/xenobladechroniclesx/mods/10",
@@ -76,6 +76,16 @@
      "file": "more multiguns-10-1-0-1745514556.rar",
      "sha256": "53f6212781f658f2ea3120b373aa7526de2c4e7e57fe740121c52ff0a4391907",
      "size": 165619,
+     "includes": []
+    },
+    {
+     "id": "percent-text",
+     "name": "Correct percent text",
+     "description": "243 augment descriptions show their chance as a number, such as 10%, instead of words such as very low. English text only.",
+     "page": "https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=37",
+     "file": "Correct Percent Text 10 1 2026-12-27T15-28Z lE3n8NxIM.rar",
+     "sha256": "e0722c77d8a1f8c118cdb4d4fc98163af717cd6a7b945de913de0ce6d630f8d0",
+     "size": 12511,
      "includes": []
     }
    ],
