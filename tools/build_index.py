@@ -42,7 +42,8 @@ alone the words and tutorial it shows in the game: text/<language>.json, tutoria
 follow the game's own loader (runtime/mod_package.c in xcx-recomp) and tools/mod_page.py. Native providers (provider.ini,
 native/) are not accepted here: they are trusted code and need a review of their own. A .wasm is not, since the game runs
 it in a sandbox, but nobody can read one: its source comes with it, in src/ or as a link to one commit (check_source). Nor is romfs/: files made for the
-game's own stay on their author's page.
+game's own stay on their author's page. A mod that has both names the zip with them in its info.ini, as url=, sha256= and size=: the
+manager takes romfs/ from there and the rest from here (tools/mod_zip.py lists what it takes).
 
 An entry of links/ may have a folder links/<id>/ with cover.jpg (or .png) and 1.jpg to 8.jpg, shown before the mod is
 installed.
@@ -63,12 +64,14 @@ INDEX = ROOT / 'index.json'
 INDEX3 = ROOT / 'index-3.json'
 INDEX4 = ROOT / 'index-4.json'
 INSTALL = 1   # the ways to install an entry of index-4.json; raised when one is added that its readers don't know
+INSTALL_ZIP = 3    # a hosted mod with "zip", its game files on the author's page: romfs/ and tools/mod_zip.py's BESIDE of it, nothing else
 INSTALL_WASM = 2   # 1 and .wasm, text/ or tutorial/ among the files: a reader of 1 alone refuses those, and says a newer game has the mod
 ID, VERSION = page.ID, page.VERSION
 MANIFEST_KEYS = {'id', 'api', 'language', 'version', 'name', 'requires', 'coop'}
 DESCRIPTIONS = {f'description.{lang}' for lang in page.LANGS}
 TEXT_LIMITS = {'author': 63, 'description': 399, 'notes': 599, 'homepage': 199, 'license': 199}   # bytes the game keeps
-INFO_KEYS = {'description', 'author', 'license', 'homepage', 'source', 'build'} | DESCRIPTIONS
+INFO_KEYS = {'description', 'author', 'license', 'homepage', 'source', 'build', 'url', 'sha256', 'size'} | DESCRIPTIONS
+ZIP_LIMIT = 1 << 30   # the most the game downloads for a mod
 SOURCE_LIMIT = 65536
 MANIFEST_LIMIT = 4096
 WASM_LIMIT = 1 << 20        # as the game's (runtime/wasm_check.c)
@@ -104,6 +107,7 @@ SIZE = re.compile(r'[0-9]{1,10}\Z')
 NAME_LIMIT = 95    # bytes the game (mod_library.c) and XCX Setup's library.ini keep of a name
 DOWNLOAD_LIMIT = 1 << 30   # bytes of a url= download the game installs (mod_library.c, ZIP_MAX)
 LINK_URL_LIMIT = 399   # bytes the game keeps of a url (mod_library.c); a longer one would be cut
+ZIP_URL_LIMIT = 398    # the same for the zip of a mod in this library
 HTTPS = page.HTTPS
 OLD_FILES = {'mod.ini', 'main.lua', 'info.ini', 'README.md', 'LICENSE', 'LICENSE.txt'}   # what older managers install
 CODE_FILES = OLD_FILES - {'README.md'} | {'mod.json'}
@@ -197,7 +201,7 @@ def check_texts(m, needed):
         if m.get(k):
             page.text(m[k], k, most)
     if m.get('homepage') and not HTTPS.match(m['homepage']):
-        raise ValueError('homepage must be an https:// link')
+        raise ValueError('homepage must be an https:// link, in plain characters (others as %-escapes)')
 
 
 def file_entry(name, data):
@@ -428,6 +432,25 @@ def check_source(files, modules, info):
             raise ValueError(f'{n} has a control character, or a mark that is not seen or reorders what is shown')
 
 
+def check_zip(info, ini):
+    """The "zip" of an entry, from the info.ini of a mod whose game files are on its author's page; None for one without."""
+    got = [k for k in ('url', 'sha256', 'size') if info.get(k)]
+    if not got:
+        return None
+    if len(got) < 3:
+        raise ValueError('info.ini: url, sha256 and size go together: the zip with the mod\'s game files')
+    if not info.get('homepage'):
+        raise ValueError('info.ini: url needs homepage=, the page the zip is on')
+    if ini:
+        raise ValueError('a mod.ini can\'t go with game files from a zip; leave it out and name the script in mod.json')
+    if SIZE.match(info['size']) and int(info['size']) > ZIP_LIMIT:
+        raise ValueError('info.ini: the zip may have at most 1 GB')
+    out = check_file_fields(info, False, 'info.ini: ')
+    if len(out['url'].encode()) > ZIP_URL_LIMIT:
+        raise ValueError(f'info.ini: url may have at most {ZIP_URL_LIMIT} bytes')
+    return out
+
+
 def check_package(folder):
     mid = folder.name
     if not ID.match(mid):
@@ -447,8 +470,10 @@ def check_package(folder):
         raise ValueError('mod.ini or mod.json is missing')
     if ini and not lua:
         raise ValueError('main.lua is missing')
+    info = read_kv(folder / 'info.ini', INFO_KEYS, INFO_LIMIT)
+    pin = check_zip(info, ini)
     m = check_mod_ini(folder, mid) if ini else {}
-    j = page.check_mod_json(files['mod.json'], mid, lua and not ini, modules) if mj else {}
+    j = page.check_mod_json(files['mod.json'], mid, lua and not ini, modules, bool(pin)) if mj else {}
     check_modules(files, modules, page.modules_of(j))
     if ini and mj:
         # the game reads these only of a mod that is on in the game-file mods' list, which one with a mod.ini isn't
@@ -467,7 +492,7 @@ def check_package(folder):
     if not ini and len(mid) > 63:   # what the game keeps of the id for a mod.json's flags and rules
         raise ValueError('the id of a mod without a mod.ini has at most 63 characters')
     script = lua or 'script' in j
-    if not script and not set(j) & {'draw', 'menu', 'tutorial'} and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
+    if not script and not pin and not set(j) & {'draw', 'menu', 'tutorial'} and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
         raise ValueError('the mod does nothing: no script, and a mod.json without settings, logic, flags or the like')
     if lua:
         src = files['main.lua']
@@ -479,7 +504,6 @@ def check_package(folder):
     for n in ('LICENSE', 'LICENSE.txt'):
         if len(files.get(n, b'')) > page.TEXT_LIMIT:
             raise ValueError(f'{n} is larger than {page.TEXT_LIMIT} bytes')
-    info = read_kv(folder / 'info.ini', INFO_KEYS, INFO_LIMIT)
     check_texts(info, ('description', 'author', 'license'))
     check_source(files, modules, info)
     card = j.get('card', {})
@@ -499,13 +523,15 @@ def check_package(folder):
     if ini and m['api'] == '1' and 'coop' not in m and set(j) <= page.SHOWN_KEYS:
         old = dict(entry, files=[file_entry(n, d) for n, d in files.items() if n in OLD_FILES])
     entry['files'] = [file_entry(n, d) for n, d in files.items() if not n.startswith('src/')]
-    if not script:
+    if pin:
+        entry['zip'] = pin
+    elif not script:
         entry['gamefiles'] = 'no'
     if modules:
         entry[MODULE] = {k: hashlib.sha256(files[j[k]]).hexdigest() for k in ('script', 'draw') if j.get(k) in modules}
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
     return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
-                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_WASM if modules or spoken else INSTALL)
+                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_ZIP if pin else INSTALL_WASM if modules or spoken else INSTALL)
 
 
 def finish(entry, old, needs, shown, pics, install=INSTALL):
@@ -555,7 +581,7 @@ def check_file_fields(m, manual, where):
     link = m['page' if manual else 'url']
     if not HTTPS.match(link) or len(link.encode()) > LINK_URL_LIMIT:
         raise ValueError(f'{where}' + ('page' if manual else 'url') +
-                         f' must be an https:// link of at most {LINK_URL_LIMIT} bytes')
+                         f' must be an https:// link of at most {LINK_URL_LIMIT} bytes, in plain characters (others as %-escapes)')
     if manual and re.search(r'[/\\]', page.text(m['file'], f'{where}file', 200)):
         raise ValueError(f'{where}file must be the downloaded file\'s name, without a folder')
     if not SHA.match(m['sha256']):
@@ -718,6 +744,17 @@ def build():
     return mods, errors
 
 
+def unseen_zips(mods, was):
+    """Errors for the mods whose zip is another than in was, the text of an index-4.json, at the same version."""
+    try:
+        old = {m['id']: m for m in json.loads(was)['mods']}
+    except (ValueError, KeyError, TypeError):
+        return []   # to be written anew
+    return [f'mods/{m["id"]}: the zip changed but the version didn\'t: players get an update by its version' for m in mods
+            if 'path' in m and m['id'] in old and old[m['id']].get('version') == m['version']
+            and (old[m['id']].get('zip') or m.get('zip')) and old[m['id']].get('zip') != m.get('zip')]
+
+
 def for_every_manager(entry):
     """Whether an entry belongs in index.json too: one every manager installs, a Lua mod or a zip downloaded from its
     url."""
@@ -739,6 +776,7 @@ def main():
     ap.add_argument('--part', nargs=2, metavar=('PART', 'FILE'),
                     help='print the file=, sha256= and size= lines of a download=manual part from its '
                          'downloaded FILE, and stop')
+    ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for the mods whose zip changed without a new version')
     args = ap.parse_args()
     if args.part:
         pid, path = args.part[0], Path(args.part[1])
@@ -757,6 +795,13 @@ def main():
         print(f'part.{pid}.file={path.name}\npart.{pid}.sha256={h.hexdigest()}\npart.{pid}.size={size}')
         return 0
     mods, errors = build()
+    was = args.was or (None if args.check else INDEX4)
+    if was and was.is_file():
+        same = unseen_zips(mods, was.read_text(encoding='utf-8'))
+        if args.was:
+            errors += same
+        elif same:   # a mod that isn't out yet may keep its version
+            print('\n'.join(same), file=sys.stderr)
     for e in errors:
         print(e, file=sys.stderr)
     if errors:
