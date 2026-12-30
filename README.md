@@ -86,6 +86,7 @@ A script in Lua can be read in a review, and a `.wasm` can't. So a mod with one 
 - **How it is built**: `build=` in `info.ini`, with the compiler, its version and the command that makes the file, in one line
   of at most 600 bytes. Build without debug information, which holds the name of your folder, so that others get the same file:
   `-Wl,--strip-all` in C, `-C strip=symbols` in Rust.
+- Give the memory a largest size, which the game asks for: `-Wl,--max-memory=131072` in C, `-C link-arg=--max-memory=1048576` in Rust.
 
 ```ini
 description=Counts what you defeat, and says so at every tenth.
@@ -176,9 +177,9 @@ Limits:
 | All pictures of a mod | 4 MB |
 | Picture names | lower case, `.png` or `.jpg`, 96 characters with the folder; no names Windows keeps (`aux`, `con`, `nul`) |
 | `main.lua`, `mod.json` | 64 KB each; `main.lua` returns a table with the functions `init` and `shutdown` |
-| A `.wasm` | 1 MB; a name of a-z 0-9 `_` `-`, 58 characters before the ending |
+| A `.wasm` | 1 MB; a memory with a largest size, 1 MB at most; no exports but those the game calls; a name of a-z 0-9 `_` `-`, 58 characters before the ending |
 | A file of `text/` | 256 KB, 1,024 texts of 2,047 bytes; 256 words in `words.json` |
-| A picture of a tutorial | 500 KB, 704 x 400; 8 pages |
+| A tutorial | 8 pages of 3 lines and 511 bytes; pictures of 500 KB, 704 x 400, with a path of 79 characters |
 | `src/` | 32 files, 256 KB together |
 | Files | 48 besides `src/`, none empty; texts with LF line endings |
 

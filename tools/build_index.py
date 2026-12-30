@@ -78,6 +78,13 @@ SRC_PATH = re.compile(r'src/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z
 COMMIT = re.compile(r'https://(?:github\.com/[\w.-]+/[\w.-]+/(?:tree|blob|commit)|gitlab\.com/[\w.-]+(?:/[\w.-]+)+/-/(?:tree|blob|commit)|'
                     r'codeberg\.org/[\w.-]+/[\w.-]+/src/commit)/[0-9a-f]{40}(?:/[\w./-]*)?\Z', re.ASCII)
 SECTIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11)   # of a module, in their order; each at most once
+# What the game has for a module, as with page.CAPABILITIES: a name is here once xcx-recomp's master has it (runtime/wasm_calls.inc)
+CALLS = set('''log has limit event_get flag value setting action_flag action_give action_toast action_tutorial now target box panel quad text bar
+               state show store_get store_set share shared rect line circle clip piece text_fit para text_width crumb hint note screen_close'''.split())
+PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}
+HANDLERS = set('''init on_started on_settings_changed on_enemy_defeated on_save_loaded on_zone_entered on_fast_traveled on_party_wiped
+                  on_zone_moved on_city_entered on_chest_dropped'''.split())
+WASM_PAGES = 16   # of 64 KB, the most memory of a module
 CUSTOM = (b'name', b'producers', b'target_features')   # those with a name that compilers write
 LINKS = ROOT / 'links'
 POINT_KEY = re.compile(r'point\.([1-6])(?:\.([A-Za-z-]+))?\Z')   # the lines of a linked mod's Overview, one language each
@@ -96,7 +103,7 @@ LINK_URL_LIMIT = 399   # bytes the game keeps of a url (mod_library.c); a longer
 HTTPS = page.HTTPS
 OLD_FILES = {'mod.ini', 'main.lua', 'info.ini', 'README.md', 'LICENSE', 'LICENSE.txt'}   # what older managers install
 CODE_FILES = OLD_FILES - {'README.md'} | {'mod.json'}
-MODULE = '_module'    # a key of an entry while it is built: the SHA-256 of its script, when that is a .wasm
+MODULE = '_module'    # a key of an entry while it is built: the SHA-256 of its .wasm files, by what they are for
 OLD = '_old'          # a key of an entry while it is built: its form in index.json and index-3.json, None when it has none
 
 
@@ -237,10 +244,10 @@ def check_mod_ini(folder, mid):
 
 
 def check_module(data, name):
-    """The outline of a module: its sections in their order, imports from the game alone, and memory and a function going
-    out. Gives the names of the functions. Of the sections that only describe it, those compilers write are allowed. Debug information holds the folder it was
-    built in, so nobody else could build the same file from the source. Which calls there are, and the code itself, are the
-    game's to check (runtime/wasm_check.c)."""
+    """The outline of a module: its sections in their order, the calls it asks for, its memory, and what goes out. Gives the names of
+    the functions that do. Of the sections that only describe it, those compilers write are allowed. Debug information holds the
+    folder it was built in, so nobody else could build the same file from the source. The types of the functions and the code itself
+    are the game's to check (runtime/wasm_check.c)."""
     if len(data) > WASM_LIMIT:
         raise ValueError(f'{name} is larger than 1 MB, the most the game takes')
     if data[:8] != b'\0asm\1\0\0\0':
@@ -280,6 +287,14 @@ def check_module(data, name):
             if kind not in SECTIONS or SECTIONS.index(kind) <= last:
                 raise damaged
             last = SECTIONS.index(kind)
+            if kind == 5:
+                count, p = number(at, end)
+                flags, p = number(p, end) if count else (0, p)
+                low, p = number(p, end) if count else (0, p)
+                most = number(p, end)[0] if flags == 1 else 0
+                if count != 1 or flags != 1 or not low <= most <= WASM_PAGES:
+                    raise ValueError(f'{name} needs one memory with a largest size, {WASM_PAGES} pages (1 MB) at most: '
+                                     '-Wl,--max-memory=131072 in C, -C link-arg=--max-memory=1048576 in Rust')
             if kind in (2, 7):
                 count, p = number(at, end)
                 for _ in range(count):
@@ -292,17 +307,18 @@ def check_module(data, name):
                         continue
                     where, p = word(p, end)
                     what, p = word(p, end)
-                    if where != b'host' or p >= end or data[p] != 0:
+                    if where != b'host' or p >= end or data[p] != 0 or what.decode('ascii', 'replace') not in CALLS:
                         raise ValueError(f'{name} asks for {where[:40].decode("utf-8", "replace")}.'
                                          f'{what[:40].decode("utf-8", "replace")}, which the game does not have')
                     _, p = number(p + 1, end)
         at = end
     if (2, b'memory') not in out or not any(k == 0 for k, _ in out):
         raise ValueError(f'{name} must export its memory and a function the game calls')
-    return {what.decode('ascii', 'replace') for k, what in out if k == 0}
-
-
-PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}
+    names = [what.decode('ascii', 'replace') for k, what in out if (k, what) != (2, b'memory')]
+    other = [n[:40] for n in names if n not in HANDLERS | PAGE_CALLS | {'draw'}]
+    if other or len(set(names)) != len(out) - 1:
+        raise ValueError(f'{name} exports {", ".join(other) or "a name twice"}, which the game does not use: it refuses such a module')
+    return set(names)
 
 
 def check_modules(files, modules, used):
@@ -328,7 +344,7 @@ def check_source(files, modules, info):
         raise ValueError('a mod with a .wasm file needs its source: in src/, or in info.ini as source=, not both')
     if info.get('source'):
         page.text(info['source'], 'source', 256)
-        if not COMMIT.match(info['source']):
+        if not COMMIT.match(info['source']) or {'.', '..'} & set(info['source'].split('/')):   # /../ would lead to another page
             raise ValueError('source must be a link to one commit on github.com, gitlab.com or codeberg.org, with its 40 '
                              'digits, such as https://github.com/you/mod/tree/<commit>: what a branch or tag shows can change')
     build = page.text(info.get('build', ''), 'info.ini: build= (the compiler with its version, and the command)', 600)
@@ -341,8 +357,8 @@ def check_source(files, modules, info):
             body = data.decode('utf-8')
         except UnicodeDecodeError:
             raise ValueError(f'{n} is not a text in UTF-8') from None
-        if page.CONTROL.search(body.replace('\n', '').replace('\t', '')):   # it would read otherwise than it compiles
-            raise ValueError(f'{n} has a control character, or a mark that reorders what is shown')
+        if page.CONTROL.search(body.replace('\n', '').replace('\t', '')) or re.search('[\u061c\u200b-\u200f\u2060\ufeff]', body):   # it would read otherwise than it compiles
+            raise ValueError(f'{n} has a control character, or a mark that is not seen or reorders what is shown')
 
 
 def check_package(folder):
@@ -418,8 +434,8 @@ def check_package(folder):
     entry['files'] = [file_entry(n, d) for n, d in files.items() if not n.startswith('src/')]
     if not script:
         entry['gamefiles'] = 'no'
-    if j.get('script') in modules:
-        entry[MODULE] = hashlib.sha256(files[j['script']]).hexdigest()
+    if modules:
+        entry[MODULE] = {k: hashlib.sha256(files[j[k]]).hexdigest() for k in ('script', 'draw') if j.get(k) in modules}
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
     return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
                   pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_WASM if modules or spoken else INSTALL)
@@ -617,9 +633,10 @@ def build():
             if r not in scripts:
                 errors.append(f'mods/{m["id"]}: requires {r}, which is no mod with a script in this repository')
     first = {}
-    for m in mods:   # the game runs one of two mods with the same script
-        if MODULE in m and first.setdefault(m[MODULE], m['id']) != m['id']:
-            errors.append(f'mods/{m["id"]}: its script is the same file as that of {first[m[MODULE]]}')
+    for m in mods:   # the game runs one of two mods with the same script, and draws one of two with the same drawing
+        for what, sha in m.get(MODULE, {}).items():
+            if first.setdefault((what, sha), m['id']) != m['id']:
+                errors.append(f'mods/{m["id"]}: its {what} is the same file as that of {first[what, sha]}')
     old = {m['id'] for m in mods if m[OLD]}
     while True:   # a mod the older lists have needs those it requires there too
         lost = {m['id'] for m in mods if m['id'] in old and not set(m['requires']) <= old}

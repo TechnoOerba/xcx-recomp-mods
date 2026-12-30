@@ -18,7 +18,7 @@ HTTPS = re.compile(r'https://[^\s"<>]+\Z')
 # Capabilities of the game a mod can need (mod.json "requires"; docs/mod-state.md in xcx-recomp). A name the game
 # doesn't have would keep the mod from everyone, so a name must be here: add it once xcx-recomp's
 # master has it.
-CAPABILITIES = ('answer-chest-bonus', 'ask-chest-bonus', 'chest-events', 'flag-answers', 'game-events', 'mod-rules',
+CAPABILITIES = ('chest-events', 'flag-answers', 'game-events', 'mod-rules',
                 'mod-screens', 'mod-tutorials', 'patch-names', 'row-keys', 'row-like', 'row-remove', 'setting-flags',
                 'setting-variants', 'settings-pages', 'wasm-draw', 'wasm-mods')
 
@@ -51,7 +51,9 @@ TEXTS_PATH = re.compile(r'text/(?:words|%s)\.json\Z' % '|'.join(TEXT_LANGS))
 TIP_PATH = re.compile(r'tutorial/[a-z0-9_-]+\.jpg\Z')
 TEXT_NAME = re.compile(r'[a-z0-9._-]{1,63}\Z')
 WORD_NAME = re.compile(r'[A-Z0-9_]{1,31}\Z')
+BUTTONS = ('BTN_A', 'BTN_Y', 'BTN_PLUS', 'BTN_MINUS')   # words every text may have (folder_text.c)
 TEXTS_LIMIT = 256 * 1024    # bytes of one file of text/, as the game's
+TIP_TEXT, TIP_LINES, TIP_NAME = 511, 3, 79   # bytes and lines of a page of a tutorial, bytes of its picture's path (tutorials_mod.c)
 COLLECTION_PATH = re.compile(r'collections/[a-z0-9_-][a-z0-9_.-]*\.json\Z')
 DOC_PATH = re.compile(r'(?:README|CHANGELOG)(?:\.([A-Za-z-]+))?\.md\Z')
 # names Windows keeps for devices, with any ending: git can't check out a repository that has one
@@ -392,10 +394,10 @@ def check_mod_json(data, mid, script, modules=()):
         if name in modules and MODULE_NEEDS[k] not in asked:
             fail(f'mod.json: "{k}" needs "requires": ["{MODULE_NEEDS[k]}"], so that a game that can\'t run it leaves the mod out')
     if modules:   # the game compares these as they are written, without reading escapes such as \\u0061
-        for k in ('script', 'draw', 'requires', 'id', *(('menu', 'list', 'label', 'screen') if 'menu' in m else ())):
-            if k in (*m, 'list', 'label', 'screen') and not re.search(rb'"%s"\s*:\s*(?:"[^"\\]*"|\[[^\]\\]*\]|\{)' % k.encode(), data):
-                fail(f'mod.json: "{k}" must be written without escapes (\\)')
-    if m.get('script') in modules and m.get('script'):
+        k = escaped(data.decode('utf-8'), ('script', 'draw', 'requires', 'id', 'menu'))
+        if k:
+            fail(f'mod.json: "{k}" must be written without escapes (\\)')
+    if m.get('script') in modules:
         if script:
             fail('a mod has one script: main.lua or a .wasm')
         if m.get('api', 2) != 2:
@@ -437,6 +439,25 @@ def check_mod_json(data, mid, script, modules=()):
     return m
 
 
+def escaped(raw, wanted):
+    """The first key of the JSON object raw, itself or what it holds written with an escape: any such key, and what one of wanted
+    holds. None: there is none."""
+    depth, key = 0, None
+    for t in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}\[\]]', raw):
+        s = t.group()
+        if s in '{[':
+            depth += 1
+        elif s in '}]':
+            depth -= 1
+        elif depth == 1 and re.match(r'\s*:', raw[t.end():]):
+            key = json.loads(s)
+            if '\\' in s:
+                return key
+        elif '\\' in s and key in wanted:
+            return key
+    return None
+
+
 def modules_of(m):
     """{key: the file it names} of the three places a mod.json can name a module in."""
     menu = m.get('menu')
@@ -447,7 +468,7 @@ def modules_of(m):
 def check_texts(files, m):
     """text/ and tutorial/ (docs/mod-folders.md in xcx-recomp), and what the mod.json m says of them: a page's label and the
     tutorial."""
-    texts = {}
+    texts, words_of = {}, set()
     for n, data in files.items():
         if not TEXTS_PATH.match(n):
             continue
@@ -464,14 +485,16 @@ def check_texts(files, m):
                 fail(f'{at} is no name for a {"word" if words else "text"}')
             if words:
                 keys(v, at, ('table', 'row', 'en'))
-                if not isinstance(v.get('table'), str) or not re.fullmatch('[0-9A-F]{8}', v['table']) or type(v.get('row')) is not int or v['row'] < 0:
+                if not isinstance(v.get('table'), str) or not re.fullmatch('[0-9A-F]{8}', v['table']) or type(v.get('row')) is not int or not 0 <= v['row'] < 1 << 31:
                     fail(f'{at} needs a "table" of 8 digits (0-9 A-F) and a "row"')
                 text(v.get('en'), f'{at}: "en"', 127)
             else:
                 if not isinstance(v, str):
                     fail(f'{at} must be a text')
                 text(v.replace('\n', ' '), at, 2047)
-        if not words:
+        if words:
+            words_of = set(held)
+        else:
             texts[n[5:-5]] = held
     if texts and 'en' not in texts:
         fail('text/en.json is missing: a text without a translation is shown in English')
@@ -480,12 +503,17 @@ def check_texts(files, m):
         extra = sorted(set(held) - set(english))
         if extra:
             fail(f'text/{lang}.json has a text that text/en.json doesn\'t: {extra[0]}')
-    menu, tip = m.get('menu', {}), m.get('tutorial')
-    for name in re.findall(r'\{([a-z0-9._-]+)\}', menu.get('label', '')):
-        if name not in english:
-            fail(f'mod.json: "menu.label" names the text {name}, which text/en.json does not have')
-    shown = set()
-    if tip is not None:
+    if 'en' in texts:
+        for lang, held in texts.items():
+            for name, v in held.items():
+                for w in re.findall(r'\{([A-Z0-9_]{1,31})\}', v):
+                    if w not in words_of and w not in BUTTONS:
+                        fail(f'text/{lang}.json: "{name}" has {{{w}}}, which text/words.json does not say')
+    label = m.get('menu', {}).get('label', '')
+    if re.search('[{}]', label) and (label[:1] + label[-1:] != '{}' or label[1:-1] not in english):
+        fail('mod.json: "menu.label" must be a text as it is, or {name} alone, with the name of a text in text/en.json')
+    shown, tip = set(), m.get('tutorial')
+    if 'tutorial' in m:
         keys(tip, 'mod.json: "tutorial"', ('id', 'tab', 'title', 'pages', 'opens'))
         one_of(tip.get('tab'), 'mod.json: "tutorial.tab"', ('combat', 'field', 'menu', 'system'))
         if 'opens' in tip:
@@ -494,12 +522,16 @@ def check_texts(files, m):
         for i, p in enumerate(listed(tip.get('pages'), 'mod.json: "tutorial.pages"', 8, 1)):
             names.append((f'pages[{i}].text', keys(p, f'mod.json: "tutorial.pages[{i}]"', ('picture', 'text')).get('text')))
             if 'picture' in p:
-                if not isinstance(p['picture'], str) or not TIP_PATH.match(p['picture']) or p['picture'] not in files:
+                if not isinstance(p['picture'], str) or not TIP_PATH.match(p['picture']) or len(p['picture']) > TIP_NAME or p['picture'] not in files:
                     fail(f'mod.json: "tutorial.pages[{i}].picture" must name a file of the mod such as tutorial/1.jpg')
                 shown.add(p['picture'])
         for at, name in names:
             if not isinstance(name, str) or name not in english:
                 fail(f'mod.json: "tutorial.{at}" must be the name of a text in text/en.json')
+            for lang, held in texts.items() if at != 'title' else ():
+                v = held.get(name, '')
+                if len(v.encode()) > TIP_TEXT or v.count('\n') >= TIP_LINES:
+                    fail(f'text/{lang}.json: "{name}" is a page of the tutorial, which has {TIP_LINES} lines and {TIP_TEXT} bytes at most')
     for n, data in files.items():
         if TIP_PATH.match(n):
             if n not in shown:
@@ -509,11 +541,11 @@ def check_texts(files, m):
 
 
 def baseline(data):
-    """Whether a JPEG is of the one kind the game's tip window reads: its first frame is a baseline one."""
+    """Whether a JPEG is of the one kind the game's tip window reads: its first frame is a baseline one, and it has an end."""
     i = 2
     while data[:2] == b'\xff\xd8' and i + 4 <= len(data) and data[i] == 0xFF:
         if data[i + 1] in (0xC0, 0xC1, 0xC2, 0xC3):
-            return data[i + 1] == 0xC0
+            return data[i + 1] == 0xC0 and b'\xff\xd9' in data[i:]
         i += 2 + struct.unpack('>H', data[i + 2:i + 4])[0]
     return False
 

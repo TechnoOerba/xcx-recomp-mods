@@ -208,7 +208,7 @@ WASM = module()
 DRAWS = module(exports=calls('draw'))
 PAGES = module(exports=calls('screen_open', 'screen_input', 'screen_draw'))
 ALL = module(exports=calls('init', 'draw', 'screen_open', 'screen_input', 'screen_draw'))
-TIP = jpeg(704, 400)
+TIP = jpeg(704, 400) + b'\xff\xd9'
 WASM_JSON = {'id': 'demo', 'version': '1.0.0', 'script': 'main.wasm', 'requires': ['wasm-mods']}
 BUILD = 'build=clang 23.1.4: clang --target=wasm32 -O2 src/main.c -o main.wasm box.wasm\n'
 WORDS = {'format': 1, 'texts': {'title': 'Demo', 'page.1': 'One line,\nand another.'}}
@@ -487,7 +487,7 @@ class Packages(unittest.TestCase):
         self.assertEqual(e['kind'], 'lua')
         self.refused('"menu" needs "requires"', files(dict(j, requires=['wasm-mods'])))
         self.refused('does not export screen_draw, screen_input, screen_open', files(j, **{'main.wasm': WASM}))
-        self.refused('names the text name', files(dict(j, menu=dict(menu, label='{name}'))))
+        self.refused('must be a text as it is', files(dict(j, menu=dict(menu, label='{name}'))))
         for bad, why in ((dict(menu, list='story'), 'menu.list'), (dict(menu, label=''), 'menu.label'), (dict(menu, screen='main.lua'), 'must name'),
                          (dict(menu, screen='a.wasm'), 'not in the mod'), ({'list': 'intel', 'label': 'x'}, 'must name'), ('main.wasm', 'an object'),
                          (dict(menu, icon='x'), 'does not know')):
@@ -525,6 +525,45 @@ class Packages(unittest.TestCase):
             self.refused('unexpected file', files(**{name: b'x'}))
         self.refused('no effect beside a mod.ini', self.lua(**{'text/en.json': WORDS}))
         self.refused('no effect beside a mod.ini', self.lua(**{'mod.json': {'tutorial': TUTORIAL}}))
+
+    def test_what_the_game_does_not_run(self):
+        for exports in (calls('_start'), calls('init', '__heap_base'), calls('init', 'init')):
+            self.refused('which the game does not use', self.wasm(**{'main.wasm': module(exports=exports)}))
+        self.package(self.wasm(**{'main.wasm': module(exports=calls('init', 'on_enemy_defeated', 'on_chest_dropped'))}))
+        self.refused('asks for host.evil', self.wasm(**{'main.wasm': module(imports=b'\1\4host\4evil\0\0')}))
+        memory = section(5, b'\1\1\1\2')
+        for body in (b'\1\0\1', b'\1\1\1\x11', b'\1\1\3\2', b'\2\1\1\2\1\1\2', b'\0'):
+            self.refused('one memory with a largest size', self.wasm(**{'main.wasm': WASM.replace(memory, section(5, body))}))
+        self.package(self.wasm(**{'main.wasm': WASM.replace(memory, section(5, b'\1\1\1\x10'))}))
+
+    def test_what_the_game_would_show_broken(self):
+        j = dict(RULES, tutorial=TUTORIAL, requires=['mod-tutorials'])
+        def files(page='x', lang='en', tip=TIP, name='tutorial/1.jpg', words=None):
+            texts = {'title': 'Demo', 'page.1': 'x'}
+            out = {'mod.json': dict(j, tutorial=dict(TUTORIAL, pages=[{'picture': name, 'text': 'page.1'}])), 'info.ini': INFO, name: tip,
+                   'text/en.json': {'format': 1, 'texts': texts}}
+            out[f'text/{lang}.json'] = {'format': 1, 'texts': dict(texts, **{'page.1': page})}
+            return dict(out, **({'text/words.json': {'format': 1, 'words': {w: {'table': 'A72ADBD0', 'row': 1, 'en': 'a'} for w in words}}} if words else {}))
+        for good in (files('x' * 511), files('a\nb\nc'), files('{BTN_A} {TRAVEL}', words=['TRAVEL']), files(name='tutorial/' + 'a' * 66 + '.jpg')):
+            self.package(good)
+        for lang in ('en', 'de'):
+            for page in ('x' * 512, 'a\nb\nc\nd'):
+                self.refused(f'text/{lang}.json: "page.1" is a page of the tutorial', files(page, lang))
+            self.refused('has {TRAVEL}', files('{TRAVEL}', lang))
+        self.refused('baseline JPEG', files(tip=jpeg(704, 400)))
+        self.refused('must name a file', files(name='tutorial/' + 'a' * 67 + '.jpg'))
+        self.refused('tutorial', {'mod.json': dict(RULES, tutorial=None), 'info.ini': INFO})
+
+    def test_an_escape_the_game_would_not_read(self):
+        """The same key elsewhere in the file is no excuse; one in a place the game reads as JSON is fine."""
+        whole = json.dumps(WASM_JSON)
+        for decoy in ('"card": {"tagline": "a"}, ', '"x-a": {"script": "main.wasm", "requires": ["wasm-mods"]}, '):
+            for a, c in (('"script"', '"scrip\\u0074"'), ('main.wasm', 'm\\u0061in.wasm'), ('wasm-mods', 'wasm\\u002dmods')):
+                with self.subTest((decoy, c)):
+                    self.refused('without escapes', self.wasm(**{'mod.json': '{' + decoy + whole.replace(a, c)[1:]}))
+        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, name='A "quoted" name')}))
+        self.refused('without escapes', self.wasm(**{'main.wasm': ALL, 'mod.json': dict(
+            WASM_JSON, requires=['wasm-mods', 'mod-screens'], menu={'list': 'intel', 'label': 'The "Map"', 'screen': 'main.wasm'})}))
 
     def test_what_is_wrong_with_a_module(self):
         self.refused('not a WebAssembly module', self.wasm(**{'main.wasm': b'MZ' + bytes(20)}))
@@ -568,6 +607,8 @@ class Packages(unittest.TestCase):
         sha = 'a1' * 20
         commit = f'https://github.com/someone/mod/tree/{sha}'
         self.assertEqual(self.package(self.linked(commit))['install'], 2)
+        for link in (commit + '/../main', commit + '/a/./b', f'https://github.com/a/../tree/{sha}', commit + '/..'):
+            self.refused('one commit', self.linked(link))
         for link in (commit + '/wasm', f'https://github.com/a/b/commit/{sha}', f'https://gitlab.com/a/b/c/-/tree/{sha}',
                      f'https://codeberg.org/a/b/src/commit/{sha}/x'):
             self.package(self.linked(link))
