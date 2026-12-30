@@ -103,7 +103,8 @@ module's code itself.
 
 **In review** the source and the `build=` line are read first. Then the module is built again, in a container or virtual machine
 that is thrown away, since the line and the files it uses are a stranger's. The result is compared with the `.wasm` of the pull
-request, byte for byte.
+request, byte for byte. A commit behind `source=` has to be one of that repository: GitHub also shows those of its forks there, with a
+note.
 
 Such a mod is only in `index-4.json`, with `"install": 2`. A game or XCX Setup that can't use a `.wasm` shows it as a mod for
 a newer version and doesn't download it. None is listed before a release that runs these mods is out.
@@ -177,8 +178,8 @@ Limits:
 | All pictures of a mod | 4 MB |
 | Picture names | lower case, `.png` or `.jpg`, 96 characters with the folder; no names Windows keeps (`aux`, `con`, `nul`) |
 | `main.lua`, `mod.json` | 64 KB each; `main.lua` returns a table with the functions `init` and `shutdown` |
-| A `.wasm` | 1 MB, with at most 256 KB of code and 32 KB in one function; a memory with a largest size, 1 MB at most; no exports but those the game calls; a name of a-z 0-9 `_` `-`, 58 characters before the ending |
-| A file of `text/` | 256 KB, 1,024 texts of 2,047 bytes; 256 words in `words.json` |
+| A `.wasm` | 1 MB, with at most 256 KB of code and 32 KB in one function; a memory with a largest size, 1 MB at most; 1,000 functions, 256 types and globals; no exports but those the game calls, taking and giving what the game's do; a name of a-z 0-9 `_` `-`, 58 characters before the ending |
+| A file of `text/` | 256 KB, 1,024 texts of 2,046 bytes with their words filled in; 256 words in `words.json` |
 | A tutorial | 8 pages of 3 lines and 511 bytes; pictures of 500 KB, 704 x 400, with a path of 79 characters |
 | `src/` | 32 files, 256 KB together |
 | Files | 48 besides `src/`, none empty; texts with LF line endings |
@@ -224,7 +225,7 @@ More optional lines:
 | `description.ru=` and the like | the description in another language, 160 bytes |
 | `point.1=` to `point.6=` | the Overview of the mod's page in the catalog: one fact a line, 160 bytes each. Write it in your own words; the author's text needs their OK |
 | `point.1.zh-Hans=` and the like | the same line in another language: all of them, or none |
-| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: flag-answers, game-events, mod-rules, patch-names, row-keys, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json` |
+| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: chest-events, flag-answers, game-events, mod-rules, mod-tutorials, patch-names, row-keys, row-like, row-remove, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
 | `saves_need=none` | saves keep working without the mod: its card says **Save safe**. Only when that is known, not guessed |
 | `coop=never` | the mod isn't for co-op: its page in the catalog says so, and the game keeps it out of co-op rooms |
 | `gamefiles=no` | the zip has no `romfs/`: a `mod.json` and the files of its page, nothing else. Such a mod can't bring a script |

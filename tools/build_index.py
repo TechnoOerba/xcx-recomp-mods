@@ -52,6 +52,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import mod_page as page
@@ -82,6 +83,7 @@ SECTIONS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11)   # of a module, in their ord
 CALLS = set('''log has limit event_get flag value setting action_flag action_give action_toast action_tutorial now target box panel quad text bar
                state show store_get store_set share shared rect line circle clip piece text_fit para text_width crumb hint note screen_close'''.split())
 PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}
+EXPORTS = {'draw': (b'\x7f', b'\x7f'), 'screen_input': (b'\x7f\x7f', b''), 'screen_draw': (b'\x7f', b'')}   # what they take and give; the others nothing
 HANDLERS = set('''init on_started on_settings_changed on_enemy_defeated on_save_loaded on_zone_entered on_fast_traveled on_party_wiped
                   on_zone_moved on_city_entered on_chest_dropped'''.split())
 CODE_LIMIT, BODY_LIMIT = 256 * 1024, 32 * 1024   # bytes of a module's code, and of one function (wasm_check.c)
@@ -245,97 +247,142 @@ def check_mod_ini(folder, mid):
     return m
 
 
+class Bytes:
+    """A part of a module, read from its start (docs of the format: webassembly.github.io/spec/core/binary)."""
+    def __init__(self, data, name):
+        self.data, self.at, self.name = data, 0, name
+
+    def damaged(self):
+        return ValueError(f'{self.name} is cut off or damaged')
+
+    def take(self, size):
+        if size > len(self.data) - self.at:
+            raise self.damaged()
+        self.at += size
+        return self.data[self.at - size:self.at]
+
+    def number(self):   # an unsigned LEB128 of at most 32 bits
+        value = 0
+        for shift in range(0, 35, 7):
+            byte = self.take(1)[0]
+            value |= (byte & 127) << shift
+            if byte < 128 and value < 1 << 32:
+                return value
+        raise self.damaged()
+
+    def count(self, most, what):
+        n = self.number()
+        if n > most:
+            raise ValueError(f'{self.name} has {n} {what}, more than the {most} the game takes')
+        return n
+
+    def word(self):
+        return self.take(self.number())
+
+
+def plain(name):
+    """A name from a module as a message may show it: it ends in the log of a pull request's check."""
+    return re.sub(rb'[^ -~]', b'?', name[:40]).decode('ascii')
+
+
 def check_module(data, name):
-    """The outline of a module: its sections in their order, the calls it asks for, its memory, and what goes out. Gives the names of
-    the functions that do. Of the sections that only describe it, those compilers write are allowed. Debug information holds the
-    folder it was built in, so nobody else could build the same file from the source. The types of the functions and the code itself
-    are the game's to check (runtime/wasm_check.c)."""
+    """What the game checks before it makes a library of a module (runtime/wasm_check.c), but for the types of the calls it asks for:
+    its sections in their order, those calls, its memory, how much it holds, and what goes out. The code itself is the game's to
+    check. Gives the names of the functions that go out. Of the sections that only describe it, those compilers write are allowed.
+    Debug information holds the folder it was built in, so nobody else could build the same file from the source."""
     if len(data) > WASM_LIMIT:
         raise ValueError(f'{name} is larger than 1 MB, the most the game takes')
     if data[:8] != b'\0asm\1\0\0\0':
         raise ValueError(f'{name} is not a WebAssembly module (version 1)')
-    damaged = ValueError(f'{name} is cut off or damaged')
-
-    def number(at, end):   # an unsigned LEB128 of at most 32 bits, and where it ends
-        value = 0
-        for i in range(5):
-            if at + i >= end:
-                break
-            value |= (data[at + i] & 127) << 7 * i
-            if data[at + i] < 128:
-                return value, at + i + 1
-        raise damaged
-
-    def word(at, end):   # a name, and where it ends
-        size, at = number(at, end)
-        if at + size > end:
-            raise damaged
-        return data[at:at + size], at + size
-    at, last, out = 8, -1, []
-    while at < len(data):
-        kind = data[at]
-        size, at = number(at + 1, len(data))
-        end = at + size
-        if end > len(data):
-            raise damaged
+    whole, last = Bytes(data[8:], name), -1
+    types, asked, functions, out, bodies, memory = [], set(), [], {}, 0, False
+    while whole.at < len(whole.data):
+        kind = whole.take(1)[0]
+        r = Bytes(whole.word(), name)
         if kind == 0:
-            what, _ = word(at, end)
+            what = r.word()
             if what.startswith(b'.debug_') or what in (b'sourceMappingURL', b'external_debug_info'):
                 raise ValueError(f'{name} has debug information, with the folder it was built in. Build it without, so that '
                                  'others get the same file: -Wl,--strip-all in C, -C strip=symbols in Rust')
             if what not in CUSTOM:
                 raise ValueError(f'{name} has a section {what[:40]!r}, which the game does not use: strip it')
-        else:
-            if kind not in SECTIONS or SECTIONS.index(kind) <= last:
-                raise damaged
-            last = SECTIONS.index(kind)
-            if kind == 5:
-                count, p = number(at, end)
-                flags, p = number(p, end) if count else (0, p)
-                low, p = number(p, end) if count else (0, p)
-                most = number(p, end)[0] if flags == 1 else 0
-                if count != 1 or flags != 1 or not low <= most <= WASM_PAGES:
-                    raise ValueError(f'{name} needs one memory with a largest size, {WASM_PAGES} pages (1 MB) at most: '
-                                     '-Wl,--max-memory=131072 in C, -C link-arg=-zstack-size=8192 -C link-arg=--max-memory=1048576 in Rust')
-            if kind == 10:
-                count, p = number(at, end)
-                for _ in range(count):
-                    body, p = number(p, end)
-                    if body > BODY_LIMIT:
-                        raise ValueError(f'{name} has a function of more than {BODY_LIMIT // 1024} KB, the most the game takes')
-                    p += body
-                    if p > end:
-                        raise damaged
-                if size > CODE_LIMIT:
-                    raise ValueError(f'{name} has more than {CODE_LIMIT // 1024} KB of code, the most the game takes')
-            if kind in (2, 7):
-                count, p = number(at, end)
-                asked = set()
-                for _ in range(count):
-                    if kind == 7:   # exports
-                        what, p = word(p, end)
-                        if p >= end:
-                            raise damaged
-                        out.append((data[p], what))
-                        _, p = number(p + 1, end)
-                        continue
-                    where, p = word(p, end)
-                    what, p = word(p, end)
-                    if where != b'host' or p >= end or data[p] != 0 or what.decode('ascii', 'replace') not in CALLS:
-                        raise ValueError(f'{name} asks for {where[:40].decode("utf-8", "replace")}.'
-                                         f'{what[:40].decode("utf-8", "replace")}, which the game does not have')
-                    if what in asked:
-                        raise ValueError(f'{name} asks for host.{what.decode()} twice, which the game refuses')
-                    asked.add(what)
-                    _, p = number(p + 1, end)
-        at = end
-    if (2, b'memory') not in out or not any(k == 0 for k, _ in out):
+            continue
+        if kind not in SECTIONS or SECTIONS.index(kind) <= last:
+            raise r.damaged()
+        last = SECTIONS.index(kind)
+        if kind == 1:
+            for _ in range(r.count(256, 'function types')):
+                if r.take(1) != b'\x60':
+                    raise ValueError(f'{name} has a type of a kind the game does not run')
+                types.append(tuple(r.take(r.count(32, 'values in a function type')) for _ in range(2)))
+        elif kind == 2:
+            for _ in range(r.number()):
+                where, what = r.word(), r.word()
+                if where != b'host' or r.take(1) != b'\0' or what.decode('ascii', 'replace') not in CALLS:
+                    raise ValueError(f'{name} asks for {plain(where)}.{plain(what)}, which the game does not have')
+                if what in asked:
+                    raise ValueError(f'{name} asks for host.{what.decode()} twice, which the game refuses')
+                asked.add(what)
+                if r.number() >= len(types):
+                    raise r.damaged()
+        elif kind == 3:
+            functions = [r.number() for _ in range(r.count(1000, 'functions'))]
+        elif kind == 4:
+            for _ in range(r.count(1, 'tables')):
+                if r.take(1) != b'\x70':
+                    raise ValueError(f'{name} has a table of a kind the game does not run')
+                capped = r.take(1)[0]
+                low = r.count(1024, 'table entries')
+                if capped > 1 or capped and r.number() < low:
+                    raise r.damaged()
+        elif kind == 5:
+            count = r.number()
+            flags = r.take(1)[0] if count else 0
+            if count != 1 or flags != 1 or not r.number() <= (most := r.number()) <= WASM_PAGES:
+                raise ValueError(f'{name} needs one memory with a largest size, {WASM_PAGES} pages (1 MB) at most: '
+                                 '-Wl,--max-memory=131072 in C, -C link-arg=-zstack-size=8192 -C link-arg=--max-memory=1048576 in Rust')
+            memory = most > 0
+        elif kind == 7:
+            for _ in range(r.number()):
+                raw, of, index = r.word(), r.take(1)[0], r.number()
+                what = raw.decode('ascii', 'replace')
+                if what in out or (of, index) != (2, 0) and what == 'memory' or what != 'memory' and (
+                        of or what not in HANDLERS | PAGE_CALLS | {'draw'}):
+                    raise ValueError(f'{name} exports {plain(raw)}{" twice" if what in out else ""}, which the game does not use: it refuses such a module')
+                out[what] = index
+        elif kind == 10:
+            bodies = r.number()
+            for _ in range(bodies):
+                size = r.number()
+                if size > BODY_LIMIT:
+                    raise ValueError(f'{name} has a function of more than {BODY_LIMIT // 1024} KB, the most the game takes')
+                body, held = Bytes(r.take(size), name), 0
+                for _ in range(body.count(1000, 'groups of local variables in one function')):
+                    held += body.number()
+                    body.take(1)
+                if held > 1000:
+                    raise ValueError(f'{name} has more than 1000 local variables in one function, the most the game takes')
+            if len(r.data) > CODE_LIMIT:
+                raise ValueError(f'{name} has more than {CODE_LIMIT // 1024} KB of code, the most the game takes')
+        elif kind == 8:
+            r.number()
+        else:   # globals, segments
+            r.count(256 if kind == 6 else 1000, 'globals' if kind == 6 else 'segments')
+            if kind != 12:
+                r.at = len(r.data)
+        if r.at != len(r.data):
+            raise r.damaged()
+    if bodies != len(functions):
+        raise whole.damaged()
+    if not memory or out.pop('memory', None) is None or not out:
         raise ValueError(f'{name} must export its memory and a function the game calls')
-    names = [what.decode('ascii', 'replace') for k, what in out if (k, what) != (2, b'memory')]
-    other = [n[:40] for n in names if n not in HANDLERS | PAGE_CALLS | {'draw'}]
-    if other or len(set(names)) != len(out) - 1:
-        raise ValueError(f'{name} exports {", ".join(other) or "a name twice"}, which the game does not use: it refuses such a module')
-    return set(names)
+    for what, index in out.items():
+        own = index - len(asked)   # the calls come first
+        if not 0 <= own < len(functions) or functions[own] >= len(types):
+            raise whole.damaged()
+        if types[functions[own]] != EXPORTS.get(what, (b'', b'')):
+            raise ValueError(f'{name}: {what} takes or gives other values than the game\'s: compare it with docs/wasm-mods.md of the game')
+    return set(out)
 
 
 def check_modules(files, modules, used):
@@ -377,7 +424,7 @@ def check_source(files, modules, info):
             body = data.decode('utf-8')
         except UnicodeDecodeError:
             raise ValueError(f'{n} is not a text in UTF-8') from None
-        if page.CONTROL.search(body.replace('\n', '').replace('\t', '')) or re.search('[\u061c\u200b-\u200f\u2060\ufeff]', body):   # it would read otherwise than it compiles
+        if page.CONTROL.search(body.replace('\n', '').replace('\t', '')) or any(unicodedata.category(c) == 'Cf' or c in '\u115f\u1160\u3164\uffa0' for c in body):   # it would read otherwise than it compiles
             raise ValueError(f'{n} has a control character, or a mark that is not seen or reorders what is shown')
 
 
@@ -516,7 +563,7 @@ def check_file_fields(m, manual, where):
     if not SIZE.match(m['size']) or not 0 < int(m['size']) <= 4 << 30:
         raise ValueError(f'{where}size must be the file size in bytes')
     if not manual and int(m['size']) > DOWNLOAD_LIMIT:
-        raise ValueError(f'{where}size is more than 1 GB, which the game doesn\'t install; list it with download=manual')
+        raise ValueError(f'{where}size is more than 1 GB, the most the library lists by url=, since the game doesn\'t install more; list the mod with download=manual')
     out = {'page': m['page'], 'file': m['file']} if manual else {'url': m['url']}
     out.update(sha256=m['sha256'], size=int(m['size']))
     return out
@@ -564,8 +611,8 @@ def check_link(path):
         shown['saves_need'] = {'which': m['saves_need']}
     pics = pictures(f'links/{mid}', files, cover, gallery)
     needs = page.check_needs([n for n in m.get('needs', '').split(',') if n], 'needs')
-    if 'wasm-mods' in needs:
-        raise ValueError('needs: a linked mod can\'t bring a .wasm; host the mod here (README.md, "A WebAssembly module")')
+    if set(page.MODULE_NEEDS.values()) & set(needs):
+        raise ValueError(f'needs: a linked mod can\'t bring a .wasm, which {", ".join(page.MODULE_NEEDS.values())} are for; host the mod here (README.md, "A WebAssembly module")')
     shown = page.page_of(shown, descriptions(m))
 
     def done(entry):

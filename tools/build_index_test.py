@@ -166,7 +166,8 @@ class Links(unittest.TestCase):
         self.refused(TOP + url + 'needs=mod-rulez\n')
 
     def test_a_linked_mod_brings_no_module(self):
-        self.refused(TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\ngamefiles=no\nneeds=wasm-mods\n')
+        for need in ('wasm-mods', 'wasm-draw', 'mod-screens'):
+            self.refused(TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\ngamefiles=no\nneeds={need}\n')
 
     def test_ids(self):
         good = TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
@@ -198,15 +199,19 @@ def section(kind, body):
     return bytes([kind, len(body)]) + body
 
 
+TYPES = b'\4\x60\0\0\x60\1\x7f\1\x7f\x60\2\x7f\x7f\0\x60\1\x7f\0'   # nothing; what draw, screen_input and screen_draw take and give
+CODE = section(10, b'\4' + b'\2\0\x0b' * 4)   # a function of each, that does nothing
+
+
 def module(imports=b'\1\4host\3now\0\0', exports=b'\2\6memory\2\0\4init\0\1', extra=b''):
-    """A small module: one call of the game's, its memory and one function going out."""
-    return (b'\0asm\1\0\0\0' + section(1, b'\1\x60\0\0') + (section(2, imports) if imports else b'') + section(3, b'\1\0') +
-            section(5, b'\1\1\1\2') + section(7, exports) + section(10, b'\1\2\0\x0b') + extra)
+    """A small module: one call of the game's, a function of each type, its memory and what goes out."""
+    return (b'\0asm\1\0\0\0' + section(1, TYPES) + (section(2, imports) if imports else b'') + section(3, b'\4\0\1\2\3') +
+            section(5, b'\1\1\1\2') + section(7, exports) + CODE + extra)
 
 
-def calls(*names):
-    """The export section of a module with its memory and these functions."""
-    return bytes([1 + len(names)]) + b'\6memory\2\0' + b''.join(bytes([len(n)]) + n.encode() + b'\0\1' for n in names)
+def calls(*names, first=1):
+    """The export section of a module with its memory and these functions. first: how many calls it asks for."""
+    return bytes([1 + len(names)]) + b'\6memory\2\0' + b''.join(bytes([len(n)]) + n.encode() + bytes([0, first + {'draw': 1, 'screen_input': 2, 'screen_draw': 3}.get(n, 0)]) for n in names)
 
 
 WASM = module()
@@ -546,12 +551,37 @@ class Packages(unittest.TestCase):
         self.refused('host.now twice', self.wasm(**{'main.wasm': module(imports=b'\2\4host\3now\0\0\4host\3now\0\0')}))
         def code(*sizes):
             size = lambda n: bytes([n & 127 | 128, n >> 7 & 127 | 128, n >> 14])
+            sizes += (3,) * (4 - len(sizes))
             body = size(len(sizes)) + b''.join(size(n) + bytes(n) for n in sizes)
-            return WASM.replace(section(10, b'\1\2\0\x0b'), b'\x0a' + size(len(body)) + body)
+            return WASM.replace(CODE, b'\x0a' + size(len(body)) + body)
         self.package(self.wasm(**{'main.wasm': code(b.BODY_LIMIT, 5)}))
         self.refused('more than 32 KB', self.wasm(**{'main.wasm': code(b.BODY_LIMIT + 1)}))
         self.refused('more than 256 KB', self.wasm(**{'main.wasm': code(*[b.BODY_LIMIT] * 8)}))
-        self.refused('cut off', self.wasm(**{'main.wasm': WASM.replace(section(10, b'\1\2\0\x0b'), b'\x0a\3\1\5\0')}))
+        self.refused('cut off', self.wasm(**{'main.wasm': WASM.replace(CODE, b'\x0a\3\1\5\0')}))
+
+    def test_a_module_of_another_form(self):
+        """As runtime/wasm_check.c of the game: what goes out has to be there, and take and give what the game's calls do."""
+        wasm = lambda data: self.wasm(**{'main.wasm': data})
+        out = lambda tail: module(exports=b'\2\6memory\2\0' + tail)
+        for tail in (b'\4init\0\2', b'\x0bscreen_draw\0\2'):
+            self.refused('takes or gives other values', wasm(out(tail)))
+        for tail in (b'\4init\0\0', b'\4init\0\5', b'\4init\0\x63'):   # the game's own call, and none
+            self.refused('cut off or damaged', wasm(out(tail)))
+        for tail in (b'\4init\3\1', b'\4init\2\0'):
+            self.refused('exports init, which', wasm(out(tail)))
+        self.refused('exports memory, which', wasm(WASM.replace(b'\6memory\2\0', b'\6memory\2\5')))
+        self.refused(r'exports \?::error::hi, which', wasm(out(b'\x0c\n::error::hi\0\1')))
+        self.refused(r'asks for host.\?\[0m, which', wasm(module(imports=b'\1\4host\4\x1b[0m\0\0')))
+        self.refused('cut off or damaged', wasm(WASM.replace(CODE, section(10, b'\1\2\0\x0b'))))
+        self.refused('cut off or damaged', wasm(WASM.replace(CODE, section(10, CODE[2:] + b'\0'))))
+        self.refused('cut off or damaged', wasm(module(imports=b'\1\4host\3now\0\4')))
+        self.refused('cut off or damaged', wasm(WASM.replace(section(1, TYPES), b'\1\xff\xff\xff\xff\x7f')))
+        self.refused('local variables', wasm(WASM.replace(CODE, section(10, b'\4' + b'\2\0\x0b' * 3 + b'\6\1\xe9\7\x7f\x0b\0'))))
+        many = lambda n: bytes([n & 127 | 128, n >> 7])
+        for kind, body, what in ((1, many(257), 'function types'), (3, many(1001), 'functions'), (4, b'\1\x70\0' + many(1025), 'table entries'),
+                                 (4, b'\2', 'tables'), (6, many(257), 'globals'), (9, many(1001), 'segments')):
+            with self.subTest(what):
+                self.refused(f'has [0-9]+ {what}, more than', wasm(b'\0asm\1\0\0\0' + section(kind, body)))
 
     def test_what_the_game_would_show_broken(self):
         j = dict(RULES, tutorial=TUTORIAL, requires=['mod-tutorials'])
@@ -577,6 +607,15 @@ class Packages(unittest.TestCase):
         self.refused('must name a file', files(name='tutorial/' + 'a' * 67 + '.jpg'))
         self.refused('tutorial', {'mod.json': dict(RULES, tutorial=None), 'info.ini': INFO})
 
+    def test_a_text_too_long_with_its_words(self):
+        def files(text):
+            return {'mod.json': RULES, 'info.ini': INFO, 'text/en.json': {'format': 1, 'texts': {'a': text}},
+                    'text/words.json': {'format': 1, 'words': {'W': {'table': 'A72ADBD0', 'row': 1, 'en': 'w' * 127}}}}
+        for good in ('x' * 2046, 'x' * 1919 + '{W}'):
+            self.package(files(good))
+        for bad in ('x' * 2047, 'x' * 1920 + '{W}'):
+            self.refused('2046', files(bad))
+
     def test_an_escape_the_game_would_not_read(self):
         """The same key elsewhere in the file is no excuse; one in a place the game reads as JSON is fine."""
         whole = json.dumps(WASM_JSON)
@@ -584,6 +623,7 @@ class Packages(unittest.TestCase):
             for a, c in (('"script"', '"scrip\\u0074"'), ('main.wasm', 'm\\u0061in.wasm'), ('wasm-mods', 'wasm\\u002dmods')):
                 with self.subTest((decoy, c)):
                     self.refused('without escapes', self.wasm(**{'mod.json': '{' + decoy + whole.replace(a, c)[1:]}))
+        self.refused('without escapes', self.wasm(**{'mod.json': whole[:-1] + ', "coop": "loc\\u0061l"}'}))
         self.package(self.wasm(**{'mod.json': dict(WASM_JSON, name='A "quoted" name')}))
         self.refused('without escapes', self.wasm(**{'main.wasm': ALL, 'mod.json': dict(
             WASM_JSON, requires=['wasm-mods', 'mod-screens'], menu={'list': 'intel', 'label': 'The "Map"', 'screen': 'main.wasm'})}))
@@ -595,7 +635,7 @@ class Packages(unittest.TestCase):
             self.refused('has debug information', self.wasm(**{'main.wasm': module(extra=section(0, extra))}))
         self.refused('does not use', self.wasm(**{'main.wasm': module(extra=section(0, b'\4junkMZ'))}))
         self.package(self.wasm(**{'main.wasm': module(extra=section(0, b'\4name') + section(0, b'\x09producers'))}))
-        self.package(self.wasm(**{'main.wasm': module(imports=b'')}))
+        self.package(self.wasm(**{'main.wasm': module(imports=b'', exports=calls('init', first=0))}))
         for data in (WASM[:-1], WASM + b'\1', WASM + b'\1\xff\xff\xff\xff\xff', WASM + b'\0\2\5a', WASM + section(99, b''),
                      WASM + section(10, b'\0'), WASM + section(1, b'\0'), module(imports=b'\2\4host\3now\0\0'),
                      module(exports=b'\3\6memory\2\0\4init\0\1')):

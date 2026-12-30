@@ -53,6 +53,7 @@ TEXT_NAME = re.compile(r'[a-z0-9._-]{1,63}\Z')
 WORD_NAME = re.compile(r'[A-Z0-9_]{1,31}\Z')
 BUTTONS = ('BTN_A', 'BTN_Y', 'BTN_PLUS', 'BTN_MINUS')   # words every text may have (folder_text.c)
 TEXTS_LIMIT = 256 * 1024    # bytes of one file of text/, as the game's
+SHOWN_LIMIT = 2046   # bytes of a text with its words (folder_text.c, fill)
 BUTTON_SIZE = 17   # bytes of the tag the game puts for one, the longest
 TIP_TEXT, TIP_LINES, TIP_NAME = 511, 3, 79   # bytes and lines of a page of a tutorial, bytes of its picture's path (tutorials_mod.c)
 COLLECTION_PATH = re.compile(r'collections/[a-z0-9_-][a-z0-9_.-]*\.json\Z')
@@ -395,7 +396,7 @@ def check_mod_json(data, mid, script, modules=()):
         if name in modules and MODULE_NEEDS[k] not in asked:
             fail(f'mod.json: "{k}" needs "requires": ["{MODULE_NEEDS[k]}"], so that a game that can\'t run it leaves the mod out')
     if modules:   # the game compares these as they are written, without reading escapes such as \\u0061
-        k = escaped(data.decode('utf-8'), ('script', 'draw', 'requires', 'id', 'menu'))
+        k = escaped(data.decode('utf-8'), ('script', 'draw', 'requires', 'id', 'menu', 'coop', 'version', 'api'))
         if k:
             fail(f'mod.json: "{k}" must be written without escapes (\\)')
     if m.get('script') in modules:
@@ -466,6 +467,11 @@ def modules_of(m):
     return dict(out, menu=menu.get('screen')) if isinstance(menu, dict) else out
 
 
+def shown_size(v, words_of):
+    """The bytes of a text as the game shows it: with its words filled in, and the tag of a button."""
+    return len(re.sub(r'\{([A-Z0-9_]{1,31})\}', lambda w: 'x' * words_of.get(w[1], BUTTON_SIZE), v).encode())
+
+
 def check_texts(files, m):
     """text/ and tutorial/ (docs/mod-folders.md in xcx-recomp), and what the mod.json m says of them: a page's label and the
     tutorial."""
@@ -492,7 +498,7 @@ def check_texts(files, m):
             else:
                 if not isinstance(v, str):
                     fail(f'{at} must be a text')
-                text(v.replace('\n', ' '), at, 2047)
+                text(v.replace('\n', ' '), at, SHOWN_LIMIT)
         if words:
             words_of = {w: len(v['en'].encode()) for w, v in held.items()}
         else:
@@ -510,6 +516,8 @@ def check_texts(files, m):
                 for w in re.findall(r'\{([A-Z0-9_]{1,31})\}', v):
                     if w not in words_of and w not in BUTTONS:
                         fail(f'text/{lang}.json: "{name}" has {{{w}}}, which text/words.json does not say')
+                if shown_size(v, words_of) > SHOWN_LIMIT:
+                    fail(f'text/{lang}.json: "{name}" has more than {SHOWN_LIMIT} bytes with its words filled in')
     label = m.get('menu', {}).get('label', '')
     if re.search('[{}]', label) and (label[:1] + label[-1:] != '{}' or label[1:-1] not in english):
         fail('mod.json: "menu.label" must be a text as it is, or {name} alone, with the name of a text in text/en.json')
@@ -533,7 +541,7 @@ def check_texts(files, m):
                 v, lines, what = held.get(name, ''), TIP_LINES, 'a page'
                 if at == 'title':
                     lines, what = 1, 'the title'
-                size = len(re.sub(r'\{([A-Z0-9_]{1,31})\}', lambda w: 'x' * words_of.get(w[1], BUTTON_SIZE), v).encode())   # as the game shows it
+                size = shown_size(v, words_of)
                 if size > TIP_TEXT or v.count('\n') >= lines:
                     fail(f'text/{lang}.json: "{name}" is {what} of the tutorial, with at most {lines} line{"s"[:lines - 1]} and {TIP_TEXT} bytes, '
                          f'its words filled in and {BUTTON_SIZE} bytes for each button')
