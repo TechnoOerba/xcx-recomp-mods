@@ -189,7 +189,6 @@ PICS = {'pictures/cover.jpg': jpeg(), 'pictures/1.jpg': jpeg(1920, 1080)}
 RULES = {'id': 'demo', 'name': 'Demo', 'version': '1.0.0', 'logic': {'values': {'n': {}}, 'rules': [{'on': 'save.loaded', 'do': ['set n 1']}]}}
 
 
-
 def section(kind, body):
     return bytes([kind, len(body)]) + body
 
@@ -200,9 +199,20 @@ def module(imports=b'\1\4host\3now\0\0', exports=b'\2\6memory\2\0\4init\0\1', ex
             section(5, b'\1\1\1\2') + section(7, exports) + section(10, b'\1\2\0\x0b') + extra)
 
 
+def calls(*names):
+    """The export section of a module with its memory and these functions."""
+    return bytes([1 + len(names)]) + b'\6memory\2\0' + b''.join(bytes([len(n)]) + n.encode() + b'\0\1' for n in names)
+
+
 WASM = module()
+DRAWS = module(exports=calls('draw'))
+PAGES = module(exports=calls('screen_open', 'screen_input', 'screen_draw'))
+ALL = module(exports=calls('init', 'draw', 'screen_open', 'screen_input', 'screen_draw'))
+TIP = jpeg(704, 400)
 WASM_JSON = {'id': 'demo', 'version': '1.0.0', 'script': 'main.wasm', 'requires': ['wasm-mods']}
 BUILD = 'build=clang 23.1.4: clang --target=wasm32 -O2 src/main.c -o main.wasm box.wasm\n'
+WORDS = {'format': 1, 'texts': {'title': 'Demo', 'page.1': 'One line,\nand another.'}}
+TUTORIAL = {'tab': 'combat', 'title': 'title', 'pages': [{'picture': 'tutorial/1.jpg', 'text': 'page.1'}], 'opens': 'start'}
 
 
 class Packages(unittest.TestCase):
@@ -422,7 +432,7 @@ class Packages(unittest.TestCase):
     def test_mod_json_mistakes(self):
         for why, j in {'does not know: tag line': {'card': {'tag line': 'x'}}, 'one of: battle': {'card': {'category': 'x'}},
                        'longer than 160': {'card': {'tagline': 'x' * 161}}, 'https': {'card': {'video': 'http://e.com/a'}},
-                       "can't have: tutorial": {'tutorial': {}}, 'differs from the folder': {'id': 'other'},
+                       "can't have: build": {'build': 'facial-hair'}, 'differs from the folder': {'id': 'other'},
                        'different version': {'version': '2.0.0'}, 'different coop': {'coop': 'local'},
                        'hue': {'card': {'hue': 360}}, 'list of 0 to 8': {'depends': [{'id': 'a'}] * 9}}.items():
             with self.subTest(why):
@@ -451,16 +461,70 @@ class Packages(unittest.TestCase):
         self.assertEqual(self.package(self.lua())['install'], 1)
 
     def test_a_module_that_draws(self):
-        alone = dict(RULES, draw='box.wasm', requires=['wasm-mods'])
-        files = self.wasm(**{'mod.json': alone, 'box.wasm': WASM})
+        alone = dict(RULES, draw='box.wasm', requires=['wasm-draw'])
+        files = self.wasm(**{'mod.json': alone, 'box.wasm': DRAWS})
         del files['main.wasm']
         e = self.package(files)
-        self.assertEqual((e['kind'], e['install'], e['gamefiles'], e['needs']), ('romfs', 2, 'no', ['mod-rules', 'wasm-mods']))
-        both = dict(WASM_JSON, draw='box.wasm')
-        self.assertEqual(self.package(self.wasm(**{'mod.json': both, 'box.wasm': WASM}))['kind'], 'lua')
-        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, draw='main.wasm')}))
+        self.assertEqual((e['kind'], e['install'], e['gamefiles'], e['needs']), ('romfs', 2, 'no', ['mod-rules', 'wasm-draw']))
+        two = ['wasm-mods', 'wasm-draw']
+        both = dict(WASM_JSON, draw='box.wasm', requires=two)
+        self.assertEqual(self.package(self.wasm(**{'mod.json': both, 'box.wasm': DRAWS}))['kind'], 'lua')
+        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, draw='main.wasm', requires=two), 'main.wasm': ALL}))
         # a Lua script and a module that draws
-        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, script='main.lua', draw='main.wasm'), 'main.lua': LUA}))
+        self.package(self.wasm(**{'mod.json': dict(WASM_JSON, script='main.lua', draw='main.wasm', requires=two[1:]), 'main.lua': LUA, 'main.wasm': DRAWS}))
+        self.refused('"draw" needs "requires"', self.wasm(**{'mod.json': dict(both, requires=['wasm-mods']), 'box.wasm': DRAWS}))
+        self.refused('does not export draw', self.wasm(**{'mod.json': both, 'box.wasm': WASM}))
+        self.refused('no function of a script', self.wasm(**{'main.wasm': DRAWS}))
+
+    def test_a_page_in_the_menu(self):
+        menu = {'list': 'intel', 'label': '{title}', 'screen': 'main.wasm'}
+        j = {'id': 'demo', 'version': '1.0.0', 'menu': menu, 'requires': ['mod-screens']}
+        files = lambda j, **more: self.wasm(**{'mod.json': j, 'main.wasm': PAGES, 'text/en.json': WORDS, **more})
+        e = self.package(files(j))
+        self.assertEqual((e['kind'], e['install'], e['needs'], e['gamefiles']), ('romfs', 2, ['mod-screens'], 'no'))
+        self.assertIn('text/en.json', [f['name'] for f in e['files']])
+        e = self.package(files(dict(j, script='main.wasm', requires=['wasm-mods', 'mod-screens']), **{'main.wasm': ALL}))
+        self.assertEqual(e['kind'], 'lua')
+        self.refused('"menu" needs "requires"', files(dict(j, requires=['wasm-mods'])))
+        self.refused('does not export screen_draw, screen_input, screen_open', files(j, **{'main.wasm': WASM}))
+        self.refused('names the text name', files(dict(j, menu=dict(menu, label='{name}'))))
+        for bad, why in ((dict(menu, list='story'), 'menu.list'), (dict(menu, label=''), 'menu.label'), (dict(menu, screen='main.lua'), 'must name'),
+                         (dict(menu, screen='a.wasm'), 'not in the mod'), ({'list': 'intel', 'label': 'x'}, 'must name'), ('main.wasm', 'an object'),
+                         (dict(menu, icon='x'), 'does not know')):
+            with self.subTest(bad):
+                self.refused(why, files(dict(j, menu=bad)))
+        self.refused('without escapes', files(json.dumps(j).replace('"screen"', '"scree\\u006e"')))
+
+    def test_texts_and_a_tutorial(self):
+        j = dict(RULES, tutorial=TUTORIAL, requires=['mod-tutorials'])
+        files = lambda j=j, **more: {'mod.json': j, 'info.ini': INFO, 'text/en.json': WORDS, 'tutorial/1.jpg': TIP, **more}
+        less = lambda name: {k: v for k, v in files().items() if k != name}
+        e = self.package(files(**{'text/de.json': {'format': 1, 'texts': {'title': 'Beispiel'}},
+                                  'text/words.json': {'format': 1, 'words': {'TRAVEL': {'table': 'A72ADBD0', 'row': 254, 'en': 'Travel'}}}}))
+        self.assertEqual((e['kind'], e['install'], e['needs'], e['_old']), ('romfs', 2, ['mod-rules', 'mod-tutorials'], None))
+        self.assertEqual(self.package({'main.lua': LUA, 'info.ini': INFO, 'mod.json': dict(j, script='main.lua'), 'text/en.json': WORDS, 'tutorial/1.jpg': TIP}, )['kind'], 'lua')
+        self.refused('text/en.json is missing', dict(less('text/en.json'), **{'text/de.json': WORDS}))
+        self.refused('must be the name of a text', less('text/en.json'))
+        self.refused('must name a file of the mod', less('tutorial/1.jpg'))
+        self.refused('on no page', files(**{'tutorial/2.jpg': TIP}))
+        for data in (jpeg(1280, 720), jpeg(704, 400).replace(b'\xff\xc0', b'\xff\xc2'), b'\x89PNG\r\n', TIP + bytes(500 * 1024)):
+            self.refused('baseline JPEG of 704 x 400', files(**{'tutorial/1.jpg': data}))
+        self.refused('a text that text/en.json', files(**{'text/de.json': {'format': 1, 'texts': {'other': 'x'}}}))
+        for t, why in (({'format': 2, 'texts': {}}, '"format" must be 1'), ({'format': 1, 'texts': []}, 'must be an object'),
+                       ({'format': 1, 'texts': {'A': 'x'}}, 'is no name'), ({'format': 1, 'texts': {'title': 5}}, 'must be a text'),
+                       ({'format': 1, 'texts': {'title': 'a\u202eb'}}, 'control character'), ({'format': 1, 'words': {}}, 'does not know')):
+            with self.subTest(t):
+                self.refused(why, files(**{'text/en.json': t}))
+        for w in ({'table': 'x', 'row': 1, 'en': 'a'}, {'table': 'A72ADBD0', 'row': -1, 'en': 'a'}, {'table': 'A72ADBD0', 'row': 1}):
+            self.refused('text/words.json', files(**{'text/words.json': {'format': 1, 'words': {'A': w}}}))
+        for tip, why in ((dict(TUTORIAL, tab='x'), 'tutorial.tab'), (dict(TUTORIAL, pages=[]), 'tutorial.pages'), (dict(TUTORIAL, opens='now'), 'tutorial.opens'),
+                         (dict(TUTORIAL, title='no'), 'tutorial.title'), (dict(TUTORIAL, pages=[{'text': 'page.1', 'picture': 'pictures/1.jpg'}]), 'must name a file')):
+            with self.subTest(tip):
+                self.refused(why, files(dict(j, tutorial=tip)))
+        for name in ('text/ru.json', 'text/DE.json', 'text/a/en.json', 'tutorial/1.png', 'tutorial/A.jpg', 'art/a.png'):
+            self.refused('unexpected file', files(**{name: b'x'}))
+        self.refused('no effect beside a mod.ini', self.lua(**{'text/en.json': WORDS}))
+        self.refused('no effect beside a mod.ini', self.lua(**{'mod.json': {'tutorial': TUTORIAL}}))
 
     def test_what_is_wrong_with_a_module(self):
         self.refused('not a WebAssembly module', self.wasm(**{'main.wasm': b'MZ' + bytes(20)}))
@@ -488,7 +552,7 @@ class Packages(unittest.TestCase):
         whole = json.dumps(WASM_JSON)
         for a, c in (('main.wasm', '\\u006dain.wasm'), ('"script"', '"scrip\\u0074"'), ('wasm-mods', 'wasm\\u002dmods')):
             self.refused('without escapes', self.wasm(**{'mod.json': whole.replace(a, c)}))
-        self.refused('neither as "script" nor as "draw"', self.wasm(**{'other.wasm': WASM}))
+        self.refused('neither as "script" nor as "draw" or the "screen"', self.wasm(**{'other.wasm': WASM}))
         self.refused('not in the mod', self.wasm(**{'mod.json': dict(WASM_JSON, script='other.wasm')}))
         self.refused('"draw" must name', self.wasm(**{'mod.json': dict(WASM_JSON, draw='main.lua')}))
         self.refused('"draw" must name', self.wasm(**{'mod.json': dict(WASM_JSON, draw=['main.wasm'])}))

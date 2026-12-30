@@ -34,10 +34,11 @@ Two kinds of entry:
 A package is mods/<id>/ with info.ini, which only this list reads, and one of:
   mod.ini + main.lua   a Lua mod, maybe with a mod.json for its page and settings
   mod.json + main.lua  a Lua mod whose mod.json names the script; it may also have rules, flags and the like
-  mod.json + x.wasm    a mod whose mod.json names a WebAssembly module as its "script", its "draw" or both
+  mod.json + x.wasm    a mod whose mod.json names a WebAssembly module as its "script", its "draw" or its page ("menu")
   mod.json             a mod of settings, rules, flags or collections, without a script (kind "romfs": it is switched
                        in the same list as a game-file mod)
-and the files its page uses: README.md, CHANGELOG.md, their translations, pictures/, card/, collections/. The checks
+and the files its page uses: README.md, CHANGELOG.md, their translations, pictures/, card/, collections/, and with a mod.json
+alone the words and tutorial it shows in the game: text/<language>.json, tutorial/<name>.jpg. The checks
 follow the game's own loader (runtime/mod_package.c in xcx-recomp) and tools/mod_page.py. Native providers (provider.ini,
 native/) are not accepted here: they are trusted code and need a review of their own. A .wasm is not, since the game runs
 it in a sandbox, but nobody can read one: its source comes with it, in src/ or as a link to one commit (check_source). Nor is romfs/: files made for the
@@ -61,7 +62,7 @@ INDEX = ROOT / 'index.json'
 INDEX3 = ROOT / 'index-3.json'
 INDEX4 = ROOT / 'index-4.json'
 INSTALL = 1   # the ways to install an entry of index-4.json; raised when one is added that its readers don't know
-INSTALL_WASM = 2   # 1 and a .wasm among the files: a reader of 1 alone refuses the file, and says a newer game has the mod
+INSTALL_WASM = 2   # 1 and .wasm, text/ or tutorial/ among the files: a reader of 1 alone refuses those, and says a newer game has the mod
 ID, VERSION = page.ID, page.VERSION
 MANIFEST_KEYS = {'id', 'api', 'language', 'version', 'name', 'requires', 'coop'}
 DESCRIPTIONS = {f'description.{lang}' for lang in page.LANGS}
@@ -140,7 +141,8 @@ def package_files(folder):
         if p.is_dir():
             continue
         known = (name in CODE_FILES or page.doc_lang(name) or page.PICTURE_PATH.match(name) or
-                 page.COLLECTION_PATH.match(name) or page.WASM_NAME.match(name) or SRC_PATH.match(name))
+                 page.COLLECTION_PATH.match(name) or page.WASM_NAME.match(name) or SRC_PATH.match(name) or
+                 page.TEXTS_PATH.match(name) or page.TIP_PATH.match(name))
         if not known or len(name) > page.PATH_LIMIT:
             raise ValueError(f'unexpected file: {name}')
         page.check_name(name)
@@ -192,8 +194,8 @@ def file_entry(name, data):
 
 
 def check_pictures(files, cover, gallery, others):
-    """The pictures among files: each one used, within the limits."""
-    names = {n for n in files if n.endswith(('.png', '.jpg'))}
+    """The pictures among files: each one used, within the limits. Those of a tutorial are page.check_texts's, but for the total."""
+    names = {n for n in files if n.endswith(('.png', '.jpg')) and not page.TIP_PATH.match(n)}
     used = {n for n in (cover, *gallery, *others) if n}
     if used - names:
         raise ValueError(f'missing pictures: {", ".join(sorted(used - names))}')
@@ -201,7 +203,7 @@ def check_pictures(files, cover, gallery, others):
         raise ValueError(f'pictures nothing shows: {", ".join(sorted(names - used))}')
     for n in sorted(names):
         page.check_picture(n, files[n], cover=n == cover, wide=n == cover or n in gallery)
-    total = sum(len(files[n]) for n in names)
+    total = sum(len(d) for n, d in files.items() if n.endswith(('.png', '.jpg')))
     if total > page.PICTURES_LIMIT:
         raise ValueError(f'the pictures have {total // 1024} KB together; at most {page.PICTURES_LIMIT // 1024} KB')
 
@@ -236,7 +238,7 @@ def check_mod_ini(folder, mid):
 
 def check_module(data, name):
     """The outline of a module: its sections in their order, imports from the game alone, and memory and a function going
-    out. Of the sections that only describe it, those compilers write are allowed. Debug information holds the folder it was
+    out. Gives the names of the functions. Of the sections that only describe it, those compilers write are allowed. Debug information holds the folder it was
     built in, so nobody else could build the same file from the source. Which calls there are, and the code itself, are the
     game's to check (runtime/wasm_check.c)."""
     if len(data) > WASM_LIMIT:
@@ -297,6 +299,21 @@ def check_module(data, name):
         at = end
     if (2, b'memory') not in out or not any(k == 0 for k, _ in out):
         raise ValueError(f'{name} must export its memory and a function the game calls')
+    return {what.decode('ascii', 'replace') for k, what in out if k == 0}
+
+
+PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}
+
+
+def check_modules(files, modules, used):
+    """Each module, and that it has the functions of what mod.json names it for. used: {key: file} (page.modules_of)."""
+    out = {n: check_module(files[n], n) for n in modules}
+    for key, needed in (('draw', {'draw'}), ('menu', PAGE_CALLS)):
+        lacks = sorted(needed - out[used[key]]) if key in used else ()
+        if lacks:
+            raise ValueError(f'mod.json: "{key}" names {used[key]}, which does not export {", ".join(lacks)}')
+    if used.get('script') in out and not out[used['script']] - PAGE_CALLS - {'draw'}:
+        raise ValueError(f'mod.json: "script" names {used["script"]}, which exports no function of a script, such as init')
 
 
 def check_source(files, modules, info):
@@ -307,8 +324,6 @@ def check_source(files, modules, info):
         if src or info.get('source') or info.get('build'):
             raise ValueError('src/, source= and build= belong to a mod with a .wasm file')
         return
-    for n in modules:
-        check_module(files[n], n)
     if bool(src) == bool(info.get('source')):
         raise ValueError('a mod with a .wasm file needs its source: in src/, or in info.ini as source=, not both')
     if info.get('source'):
@@ -338,8 +353,11 @@ def check_package(folder):
     files = package_files(folder)
     ini, lua, mj = 'mod.ini' in files, 'main.lua' in files, 'mod.json' in files
     modules = sorted(n for n in files if n.endswith('.wasm') and '/' not in n)
+    spoken = [n for n in files if n.startswith(('text/', 'tutorial/'))]
     if ini and modules:
         raise ValueError('a .wasm file is named by mod.json, in a mod without a mod.ini')
+    if ini and spoken:
+        raise ValueError(f'{spoken[0]} has no effect beside a mod.ini; leave out mod.ini and name the script in mod.json')
     if 'info.ini' not in files:
         raise ValueError('info.ini is missing')
     if not ini and not mj:
@@ -348,9 +366,10 @@ def check_package(folder):
         raise ValueError('main.lua is missing')
     m = check_mod_ini(folder, mid) if ini else {}
     j = page.check_mod_json(files['mod.json'], mid, lua and not ini, modules) if mj else {}
+    check_modules(files, modules, page.modules_of(j))
     if ini and mj:
         # the game reads these only of a mod that is on in the game-file mods' list, which one with a mod.ini isn't
-        dead = sorted(k for k in j if k in page.DATA_KEYS | {'requires', 'all_or_nothing', 'game_versions'})
+        dead = sorted(k for k in j if k in page.DATA_KEYS | {'requires', 'all_or_nothing', 'game_versions', 'tutorial'})
         if dead:
             raise ValueError(f'mod.json: {", ".join(dead)} have no effect beside a mod.ini; leave out mod.ini and name '
                              'the script in mod.json')
@@ -359,12 +378,13 @@ def check_package(folder):
                 raise ValueError(f'mod.ini and mod.json give a different {key}')
         if {'both': 'shared'}.get(j.get('coop'), j.get('coop', m.get('coop', 'shared'))) != m.get('coop', 'shared'):
             raise ValueError('mod.ini and mod.json give a different coop')
+    page.check_texts(files, j)
     if not ini and 'version' not in j:
         raise ValueError('mod.json needs a "version"')
     if not ini and len(mid) > 63:   # what the game keeps of the id for a mod.json's flags and rules
         raise ValueError('the id of a mod without a mod.ini has at most 63 characters')
     script = lua or 'script' in j
-    if not script and 'draw' not in j and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
+    if not script and not set(j) & {'draw', 'menu', 'tutorial'} and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
         raise ValueError('the mod does nothing: no script, and a mod.json without settings, logic, flags or the like')
     if lua:
         src = files['main.lua']
@@ -402,7 +422,7 @@ def check_package(folder):
         entry[MODULE] = hashlib.sha256(files[j['script']]).hexdigest()
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
     return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
-                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_WASM if modules else INSTALL)
+                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_WASM if modules or spoken else INSTALL)
 
 
 def finish(entry, old, needs, shown, pics, install=INSTALL):
