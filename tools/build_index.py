@@ -84,6 +84,7 @@ CALLS = set('''log has limit event_get flag value setting action_flag action_giv
 PAGE_CALLS = {'screen_open', 'screen_input', 'screen_draw'}
 HANDLERS = set('''init on_started on_settings_changed on_enemy_defeated on_save_loaded on_zone_entered on_fast_traveled on_party_wiped
                   on_zone_moved on_city_entered on_chest_dropped'''.split())
+CODE_LIMIT, BODY_LIMIT = 256 * 1024, 32 * 1024   # bytes of a module's code, and of one function (wasm_check.c)
 WASM_PAGES = 16   # of 64 KB, the most memory of a module
 CUSTOM = (b'name', b'producers', b'target_features')   # those with a name that compilers write
 LINKS = ROOT / 'links'
@@ -294,9 +295,21 @@ def check_module(data, name):
                 most = number(p, end)[0] if flags == 1 else 0
                 if count != 1 or flags != 1 or not low <= most <= WASM_PAGES:
                     raise ValueError(f'{name} needs one memory with a largest size, {WASM_PAGES} pages (1 MB) at most: '
-                                     '-Wl,--max-memory=131072 in C, -C link-arg=--max-memory=1048576 in Rust')
+                                     '-Wl,--max-memory=131072 in C, -C link-arg=-zstack-size=8192 -C link-arg=--max-memory=1048576 in Rust')
+            if kind == 10:
+                count, p = number(at, end)
+                for _ in range(count):
+                    body, p = number(p, end)
+                    if body > BODY_LIMIT:
+                        raise ValueError(f'{name} has a function of more than {BODY_LIMIT // 1024} KB, the most the game takes')
+                    p += body
+                    if p > end:
+                        raise damaged
+                if size > CODE_LIMIT:
+                    raise ValueError(f'{name} has more than {CODE_LIMIT // 1024} KB of code, the most the game takes')
             if kind in (2, 7):
                 count, p = number(at, end)
+                asked = set()
                 for _ in range(count):
                     if kind == 7:   # exports
                         what, p = word(p, end)
@@ -310,6 +323,9 @@ def check_module(data, name):
                     if where != b'host' or p >= end or data[p] != 0 or what.decode('ascii', 'replace') not in CALLS:
                         raise ValueError(f'{name} asks for {where[:40].decode("utf-8", "replace")}.'
                                          f'{what[:40].decode("utf-8", "replace")}, which the game does not have')
+                    if what in asked:
+                        raise ValueError(f'{name} asks for host.{what.decode()} twice, which the game refuses')
+                    asked.add(what)
                     _, p = number(p + 1, end)
         at = end
     if (2, b'memory') not in out or not any(k == 0 for k, _ in out):
@@ -324,6 +340,9 @@ def check_module(data, name):
 def check_modules(files, modules, used):
     """Each module, and that it has the functions of what mod.json names it for. used: {key: file} (page.modules_of)."""
     out = {n: check_module(files[n], n) for n in modules}
+    for n, does in out.items():
+        if does & PAGE_CALLS and PAGE_CALLS - does:
+            raise ValueError(f'{n} has part of a page: the game wants all of {", ".join(sorted(PAGE_CALLS))}, or none')
     for key, needed in (('draw', {'draw'}), ('menu', PAGE_CALLS)):
         lacks = sorted(needed - out[used[key]]) if key in used else ()
         if lacks:

@@ -53,6 +53,7 @@ TEXT_NAME = re.compile(r'[a-z0-9._-]{1,63}\Z')
 WORD_NAME = re.compile(r'[A-Z0-9_]{1,31}\Z')
 BUTTONS = ('BTN_A', 'BTN_Y', 'BTN_PLUS', 'BTN_MINUS')   # words every text may have (folder_text.c)
 TEXTS_LIMIT = 256 * 1024    # bytes of one file of text/, as the game's
+BUTTON_SIZE = 17   # bytes of the tag the game puts for one, the longest
 TIP_TEXT, TIP_LINES, TIP_NAME = 511, 3, 79   # bytes and lines of a page of a tutorial, bytes of its picture's path (tutorials_mod.c)
 COLLECTION_PATH = re.compile(r'collections/[a-z0-9_-][a-z0-9_.-]*\.json\Z')
 DOC_PATH = re.compile(r'(?:README|CHANGELOG)(?:\.([A-Za-z-]+))?\.md\Z')
@@ -468,7 +469,7 @@ def modules_of(m):
 def check_texts(files, m):
     """text/ and tutorial/ (docs/mod-folders.md in xcx-recomp), and what the mod.json m says of them: a page's label and the
     tutorial."""
-    texts, words_of = {}, set()
+    texts, words_of = {}, {}
     for n, data in files.items():
         if not TEXTS_PATH.match(n):
             continue
@@ -493,7 +494,7 @@ def check_texts(files, m):
                     fail(f'{at} must be a text')
                 text(v.replace('\n', ' '), at, 2047)
         if words:
-            words_of = set(held)
+            words_of = {w: len(v['en'].encode()) for w, v in held.items()}
         else:
             texts[n[5:-5]] = held
     if texts and 'en' not in texts:
@@ -528,10 +529,14 @@ def check_texts(files, m):
         for at, name in names:
             if not isinstance(name, str) or name not in english:
                 fail(f'mod.json: "tutorial.{at}" must be the name of a text in text/en.json')
-            for lang, held in texts.items() if at != 'title' else ():
-                v = held.get(name, '')
-                if len(v.encode()) > TIP_TEXT or v.count('\n') >= TIP_LINES:
-                    fail(f'text/{lang}.json: "{name}" is a page of the tutorial, which has {TIP_LINES} lines and {TIP_TEXT} bytes at most')
+            for lang, held in texts.items():
+                v, lines, what = held.get(name, ''), TIP_LINES, 'a page'
+                if at == 'title':
+                    lines, what = 1, 'the title'
+                size = len(re.sub(r'\{([A-Z0-9_]{1,31})\}', lambda w: 'x' * words_of.get(w[1], BUTTON_SIZE), v).encode())   # as the game shows it
+                if size > TIP_TEXT or v.count('\n') >= lines:
+                    fail(f'text/{lang}.json: "{name}" is {what} of the tutorial, with at most {lines} line{"s"[:lines - 1]} and {TIP_TEXT} bytes, '
+                         f'its words filled in and {BUTTON_SIZE} bytes for each button')
     for n, data in files.items():
         if TIP_PATH.match(n):
             if n not in shown:

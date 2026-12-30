@@ -536,6 +536,18 @@ class Packages(unittest.TestCase):
             self.refused('one memory with a largest size', self.wasm(**{'main.wasm': WASM.replace(memory, section(5, body))}))
         self.package(self.wasm(**{'main.wasm': WASM.replace(memory, section(5, b'\1\1\1\x10'))}))
 
+    def test_modules_the_game_refuses(self):
+        self.refused('has part of a page', self.wasm(**{'main.wasm': module(exports=calls('init', 'screen_draw'))}))
+        self.refused('host.now twice', self.wasm(**{'main.wasm': module(imports=b'\2\4host\3now\0\0\4host\3now\0\0')}))
+        def code(*sizes):
+            size = lambda n: bytes([n & 127 | 128, n >> 7 & 127 | 128, n >> 14])
+            body = size(len(sizes)) + b''.join(size(n) + bytes(n) for n in sizes)
+            return WASM.replace(section(10, b'\1\2\0\x0b'), b'\x0a' + size(len(body)) + body)
+        self.package(self.wasm(**{'main.wasm': code(b.BODY_LIMIT, 5)}))
+        self.refused('more than 32 KB', self.wasm(**{'main.wasm': code(b.BODY_LIMIT + 1)}))
+        self.refused('more than 256 KB', self.wasm(**{'main.wasm': code(*[b.BODY_LIMIT] * 8)}))
+        self.refused('cut off', self.wasm(**{'main.wasm': WASM.replace(section(10, b'\1\2\0\x0b'), b'\x0a\3\1\5\0')}))
+
     def test_what_the_game_would_show_broken(self):
         j = dict(RULES, tutorial=TUTORIAL, requires=['mod-tutorials'])
         def files(page='x', lang='en', tip=TIP, name='tutorial/1.jpg', words=None):
@@ -546,8 +558,14 @@ class Packages(unittest.TestCase):
             return dict(out, **({'text/words.json': {'format': 1, 'words': {w: {'table': 'A72ADBD0', 'row': 1, 'en': 'a'} for w in words}}} if words else {}))
         for good in (files('x' * 511), files('a\nb\nc'), files('{BTN_A} {TRAVEL}', words=['TRAVEL']), files(name='tutorial/' + 'a' * 66 + '.jpg')):
             self.package(good)
+        self.package(files('x' * 494 + '{BTN_A}'))
+        self.package(files('x' * 510 + '{TRAVEL}', words=['TRAVEL']))
+        for title in ('a\nb', 'x' * 512):
+            bad = files()
+            bad['text/en.json'] = {'format': 1, 'texts': {'title': title, 'page.1': 'x'}}
+            self.refused('is the title of the tutorial, with at most 1 line and', bad)
         for lang in ('en', 'de'):
-            for page in ('x' * 512, 'a\nb\nc\nd'):
+            for page in ('x' * 512, 'a\nb\nc\nd', 'x' * 495 + '{BTN_A}'):
                 self.refused(f'text/{lang}.json: "page.1" is a page of the tutorial', files(page, lang))
             self.refused('has {TRAVEL}', files('{TRAVEL}', lang))
         self.refused('baseline JPEG', files(tip=jpeg(704, 400)))
