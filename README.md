@@ -186,8 +186,8 @@ it downloads (`file`) instead of `url`:
 
 ```ini
 download=manual
-page=https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=14
-file=all tweaks mod-10-1-0-1745514276.rar
+page=https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=18
+file=probe tweak-10-1-0-1745514623.rar
 sha256=SHA-256 of that file, lowercase
 size=Its size in bytes
 ```
@@ -203,13 +203,13 @@ part per file. The download lines move from the top of the file onto each part, 
 is a-z first, then a-z 0-9 -, at most 32, and `<id>.<part id>` at most 64:
 
 ```ini
-part.all.name=All tweaks
-part.all.description=Optional: what this file has
-part.all.page=https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=14
-part.all.file=all tweaks mod-10-1-0-1745514276.rar
-part.all.sha256=SHA-256 of that file, lowercase
-part.all.size=Its size in bytes
-part.all.includes=probe,treasure-sensor
+part.probe.name=Probe tweak
+part.probe.description=Optional: what this file has
+part.probe.page=https://www.nexusmods.com/xenobladechroniclesx/mods/10?tab=files&file_id=18
+part.probe.file=probe tweak-10-1-0-1745514623.rar
+part.probe.sha256=SHA-256 of that file, lowercase
+part.probe.size=Its size in bytes
+part.full.includes=probe,treasure-sensor
 ```
 
 A part of a `download=manual` entry has `page` and `file`, a part of any other entry `url`. `includes` names the
