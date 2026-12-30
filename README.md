@@ -3,6 +3,9 @@
 The mod library for [XCX Recomp](https://github.com/jmars125/xcx-recomp). The game's mod manager (F1 > Mods) and XCX Setup read
 this repository's lists, so players install, update, turn on, turn off and remove mods with a click.
 
+Making a mod, or thinking about it? Questions and works in progress are welcome in #modding on
+[our Discord](https://discord.gg/AHdrBzVWJs).
+
 Two kinds of entry:
 
 - **Hosted mods** (`mods/<id>/`): scripts that run sandboxed inside the game, and mods made of settings and rules alone.
