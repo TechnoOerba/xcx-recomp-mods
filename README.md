@@ -203,7 +203,7 @@ license=Optional
 homepage=https://gamebanana.com/mods/651545
 url=https://gamebanana.com/dl/1619737
 sha256=SHA-256 of the zip, lowercase
-size=Size of the zip in bytes
+size=Size of the zip in bytes, at most 1 GB
 notes=Optional: what players should know, such as "restart after turning it on"
 ```
 

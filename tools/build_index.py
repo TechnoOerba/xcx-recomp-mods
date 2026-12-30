@@ -100,6 +100,7 @@ PART_ID = re.compile(r'[a-z][a-z0-9-]{0,31}\Z')
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 SIZE = re.compile(r'[0-9]{1,10}\Z')
 NAME_LIMIT = 95    # bytes the game (mod_library.c) and XCX Setup's library.ini keep of a name
+DOWNLOAD_LIMIT = 1 << 30   # bytes of a url= download the game installs (mod_library.c, ZIP_MAX)
 LINK_URL_LIMIT = 399   # bytes the game keeps of a url (mod_library.c); a longer one would be cut
 HTTPS = page.HTTPS
 OLD_FILES = {'mod.ini', 'main.lua', 'info.ini', 'README.md', 'LICENSE', 'LICENSE.txt'}   # what older managers install
@@ -514,6 +515,8 @@ def check_file_fields(m, manual, where):
         raise ValueError(f'{where}sha256 must be 64 lowercase hex digits')
     if not SIZE.match(m['size']) or not 0 < int(m['size']) <= 4 << 30:
         raise ValueError(f'{where}size must be the file size in bytes')
+    if not manual and int(m['size']) > DOWNLOAD_LIMIT:
+        raise ValueError(f'{where}size is more than 1 GB, which the game doesn\'t install; list it with download=manual')
     out = {'page': m['page'], 'file': m['file']} if manual else {'url': m['url']}
     out.update(sha256=m['sha256'], size=int(m['size']))
     return out

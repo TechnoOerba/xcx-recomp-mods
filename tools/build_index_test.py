@@ -50,6 +50,11 @@ class Links(unittest.TestCase):
         e = self.link(TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\n')
         self.assertEqual((e['url'], e['size']), ('https://gamebanana.com/dl/1', 10))
         self.assertTrue(b.for_every_manager(e['_old']))
+        # the game installs a download of at most 1 GB; one the player fetches may be larger
+        url, manual = (TOP + x + f'sha256={SHA_A}\nsize=' for x in ('url=https://gamebanana.com/dl/1\n', f'download=manual\npage={PAGE}1\nfile=a.rar\n'))
+        self.assertEqual(self.link(url + f'{1 << 30}\n')['size'], 1 << 30)
+        self.refused(url + f'{(1 << 30) + 1}\n')
+        self.assertEqual(self.link(manual + f'{(1 << 30) + 1}\n')['size'], (1 << 30) + 1)
 
     def test_rar_entry_only_in_index_3(self):
         e = self.link(TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\narchive=rar\n')
