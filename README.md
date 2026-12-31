@@ -9,7 +9,7 @@ Making a mod, or thinking about it? Questions and works in progress are welcome 
 Two kinds of entry:
 
 - **Hosted mods** (`mods/<id>/`): scripts that run sandboxed inside the game, and mods made of settings and rules alone.
-  Their files are in this repository.
+  Their files are in this repository. One that also changes the game's own files brings those in a zip on its author's page.
 - **Linked mods** (`links/<id>.ini`), hosted by their authors, for example on GameBanana: models, textures and data files
   that replace the game's own. This repository holds only a link, the download's SHA-256, credits and, if the author
   agrees, a few pictures. No game files are stored here.
@@ -29,7 +29,7 @@ The older lists hold what the versions that read them can run:
   mod without them. Each mod it `requires` must be in them too.
 - A linked mod is in them unless it has a `needs=` or `gamefiles=no` line.
 - Every other mod is only in `index-4.json`, so **no released version can install it yet**: one with `api=2`, without a
-  script, with a `.wasm`, `text/` or `tutorial/`, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
+  script, with a `.wasm`, `text/`, `tutorial/` or game files, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
 
 ## Playing with mods
 
@@ -125,6 +125,37 @@ A mod without a `mod.ini` may bring the words it shows in the game and a tutoria
   mod out of a game without tutorials.
 
 A mod with these has `"install": 2` too.
+
+### A script and game files
+
+One mod can have a script (Lua or a `.wasm`), a drawing or a page, and files that take the place of the game's own. The two parts come from two places:
+
+- **The program is here**, in `mods/<id>/`, where a review reads it: `mod.json`, the script, the page, texts and pictures.
+- **The game files stay on your own page**, such as GameBanana, in a zip with a `romfs/` folder. This repository never holds them.
+
+`info.ini` names the zip, with three lines that go together, and the page it is on:
+
+```ini
+homepage=https://gamebanana.com/mods/123456
+url=https://gamebanana.com/dl/1234567
+sha256=SHA-256 of the zip, lowercase
+size=Size of the zip in bytes
+```
+
+`python tools/mod_zip.py your.zip` prints the last two lines, and lists what an install takes from the zip.
+
+- The game takes `romfs/` and, from the same folder, `minimap/`, `mapscreen/`, `collectopedia/`, `variants/` and `art/`. **It leaves out
+  everything else, a script too**: what runs is what is here. So the zip may be the whole mod, as players install it by hand.
+- One `romfs/` folder, with at least one file. A plain zip of at most 1 GB: no RAR, no Zip64, no password, compressed with "deflate" or not at all, names with accents marked as UTF-8 (in 7-Zip the parameter `cu=on`).
+- An address that gives the file at once. A mod that can only be downloaded from its page, or in parts, can't be listed this way.
+- `mod.json` and no `mod.ini`. It may have [`"variants"`](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-settings.md#variants).
+- With each new zip, change `url`, `sha256`, `size` **and the version**. If the file behind `url` changes, installs stop until the entry follows.
+
+**In review** `python tools/mod_zip.py <id>` (with the pull request checked out, after `git checkout origin/main -- tools`: its own tools are not reviewed yet) downloads the zip, compares it with `info.ini` and lists what is taken and what is left out. It
+unpacks nothing to disk and runs nothing.
+
+Such a mod is only in `index-4.json`, with `"install": 3` and the zip's address, hash and size as `"zip"`. An older version shows it as a mod for a newer
+one and downloads nothing. None is listed before a release that installs these is out.
 
 ### The mod's page
 

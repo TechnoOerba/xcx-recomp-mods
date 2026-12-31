@@ -16,5 +16,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - if: github.event_name == 'pull_request'
+        run: |   # a mod's zip only changes with its version: compared with the list it is to replace
+          git fetch --depth 1 origin "$BASE"
+          git show FETCH_HEAD:index-4.json > "$RUNNER_TEMP/was.json"
+          python tools/build_index.py --check --was "$RUNNER_TEMP/was.json"
+        env:
+          BASE: ${{ github.base_ref }}
       - run: python tools/build_index.py --check
       - run: python tools/build_index_test.py -v

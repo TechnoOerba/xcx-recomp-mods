@@ -13,7 +13,7 @@ CATEGORIES = ('battle', 'exploration', 'story', 'characters', 'gear', 'visuals',
 CREDITS = ('testers', 'inspiration', 'thanks', 'translation', 'art', 'code')
 VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+\Z')
 RANGE = re.compile(r'[0-9xX*., <>=^]{1,31}\Z')
-HTTPS = re.compile(r'https://[^\s"<>]+\Z')
+HTTPS = re.compile(r'https://[!#-;=?-~]+\Z')   # plain characters only: a review shows it in a terminal
 
 # Capabilities of the game a mod can need (mod.json "requires"; docs/mod-state.md in xcx-recomp). A name the game
 # doesn't have would keep the mod from everyone, so a name must be here: add it once xcx-recomp's
@@ -154,7 +154,7 @@ def keys(v, where, known):
 
 def link(v, where):
     if not HTTPS.match(text(v, where, 256)):
-        fail(f'{where} must be an https:// link')
+        fail(f'{where} must be an https:// link, in plain characters (others as %-escapes)')
 
 
 def translations(v, where, known, check):
@@ -368,12 +368,13 @@ def check_logic(logic):
             fail(f'{at} needs "do" or "else"')
 
 
-def check_mod_json(data, mid, script, modules=()):
+def check_mod_json(data, mid, script, modules=(), game_files=False):
     """A hosted mod's mod.json, checked. script: whether it is the manifest of a mod with a main.lua (there is no mod.ini).
-    modules: the names of the mod's .wasm files, each of which "script", "draw" or "menu" must name."""
+    modules: the names of the mod's .wasm files, each of which "script", "draw" or "menu" must name. game_files: whether it has
+    game files, in a zip on its author's page, which may hold "variants"."""
     whole = read_json(data, 'mod.json', MOD_JSON_LIMIT)
     m = without_notes(whole)
-    extra = sorted(k for k in m if k not in SHOWN_KEYS | DATA_KEYS | OTHER_KEYS)
+    extra = sorted(k for k in m if k not in SHOWN_KEYS | DATA_KEYS | OTHER_KEYS | ({'variants'} if game_files else set()))
     if extra:
         fail(f'mod.json has a key a mod of this library can\'t have: {", ".join(extra)}')
     if m.get('id', mid) != mid:
@@ -432,6 +433,8 @@ def check_mod_json(data, mid, script, modules=()):
         check_settings(m['settings'])
     if 'logic' in m:
         check_logic(whole['logic'])   # the game takes no notes in there
+    if 'variants' in m:
+        check_variants(m['variants'], m.get('settings', {}))
     if type(m.get('all_or_nothing', False)) is not bool:
         fail('mod.json: "all_or_nothing" must be true or false')
     for v in listed(m.get('game_versions', []), 'mod.json: "game_versions"', 8):
@@ -439,6 +442,21 @@ def check_mod_json(data, mid, script, modules=()):
             fail('mod.json: "game_versions" are versions such as "2.0.0"')
     needs(m, script)
     return m
+
+
+def check_variants(v, settings):
+    """One mistake here makes the game leave out the whole mod (docs/mod-settings.md in xcx-recomp, "Variants")."""
+    fields = [f for s in [settings, *settings.get('sections', [])] for f in s.get('fields', []) if f.get('applies') == 'next-start']
+    picks = {f'{f["id"]}={o}' for f in fields for o in (('true', 'false') if f['type'] == 'bool' else [o['id'] for o in f.get('options', [])])}
+    for got in listed(v, 'mod.json: "variants"', 8):
+        if not isinstance(got, dict) or {k for k in got if not k.startswith('x-')} != {'when', 'romfs'}:
+            fail('mod.json: each of "variants" has "when" and "romfs"')
+        if not isinstance(got['when'], str) or got['when'] not in picks:
+            fail('mod.json: the "when" of a variant is "<field>=<option>", of a field in "settings" with "applies": "next-start"')
+        folder = got['romfs']
+        if not isinstance(folder, str) or len(folder) > 99 or not re.fullmatch(r'variants(?:/[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?){1,3}', folder):
+            fail('mod.json: the "romfs" of a variant is a folder variants/<name>, in lower case')
+        check_name(folder)
 
 
 def escaped(raw, wanted):
@@ -579,6 +597,8 @@ def needs(m, lua):
     out = list(out)
     if 'logic' in m:
         out.append('mod-rules')
+    if 'variants' in m:
+        out.append('setting-variants')
     if 'settings' in m and not lua:
         out.append('settings-pages')
     flags = m.get('flags', [])

@@ -2,15 +2,22 @@
 
     python tools/build_index_test.py
 """
+import contextlib
+import hashlib
+import io
 import json
 import struct
+import sys
 import tempfile
 import time
 import unittest
+import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
 import build_index as b
+import mod_zip as mz
 
 SHA_A, SHA_B = 'a' * 64, 'b' * 64
 TOP = ('name=Example\nversion=1\ndescription=One line.\nauthor=Someone\n'
@@ -710,6 +717,184 @@ class Packages(unittest.TestCase):
             folder = mock.Mock(is_symlink=lambda: False, rglob=lambda _, n=names: [Entry(x) for x in n])
             with self.assertRaisesRegex(ValueError, 'only in case'):
                 b.package_files(folder)
+
+
+PIN = f'homepage=https://example.com/mods/1\nurl=https://example.com/dl/1\nsha256={SHA_A}\nsize=10\n'
+
+
+class GameFiles(unittest.TestCase):
+    """A mod whose program is here and whose game files are in a zip on its author's page."""
+    package, refused, wasm = Packages.package, Packages.refused, Packages.wasm
+
+    def lua(self, info=PIN, **more):
+        return {'mod.json': {'id': 'demo', 'version': '1.0.0', 'script': 'main.lua'}, 'main.lua': LUA, 'info.ini': INFO + info, **more}
+
+    def test_the_entry(self):
+        pin = {'url': 'https://example.com/dl/1', 'sha256': SHA_A, 'size': 10}
+        e = self.package(self.lua())
+        self.assertEqual((e['kind'], e['install'], e['zip'], e['_old'], e['homepage']), ('lua', 3, pin, None, 'https://example.com/mods/1'))
+        self.assertFalse({'url', 'sha256', 'size', 'gamefiles'} & set(e))
+        e = self.package(self.wasm(PIN))
+        self.assertEqual((e['kind'], e['install'], e['zip']), ('lua', 3, pin))
+        e = self.package({'mod.json': {'version': '1.0.0', 'name': 'Demo'}, 'info.ini': INFO + PIN})   # files alone, with a page here
+        self.assertEqual((e['kind'], e['install'], e['zip'], 'gamefiles' in e), ('romfs', 3, pin, False))
+        self.assertNotIn('zip', self.package(self.lua('')))
+
+    def test_what_is_wrong_with_the_lines(self):
+        for line in PIN.splitlines()[1:]:
+            self.refused('go together', self.lua(PIN.replace(line + '\n', '')))
+        self.refused('needs homepage', self.lua(PIN.partition('\n')[2]))
+        for was, now, why in (('https://example.com/dl', 'http://example.com/dl', 'https'), (SHA_A, 'A' * 64, 'sha256'), ('size=10', 'size=0', 'size'),
+                              ('size=10', 'size=1e3', 'size'), ('size=10', f'size={(1 << 30) + 1}', 'the zip may have at most 1 GB'), ('/dl/1', '/dl/\x1b[2J', 'https'), ('/dl/1', '/dl/\xe9', 'https')):
+            self.refused(why, self.lua(PIN.replace(was, now)))
+        self.package(self.lua(PIN.replace('size=10', f'size={1 << 30}')))
+        self.refused('mod.ini can', {'mod.ini': INI % 2, 'main.lua': LUA, 'info.ini': INFO + PIN})
+        self.refused('unknown or malformed', self.lua(PIN + 'archive=rar\n'))
+        self.refused('', self.lua(**{'romfs/bdat/a.json': '{}'}))
+
+    def test_variants(self):
+        def mod(v, info=PIN):
+            fields = [dict(FIELD, id='timer', type='enum', default='ds', options=[{'id': i, 'label': i} for i in ('ds', 'wiiu')]), dict(FIELD, id='scene'), dict(FIELD, id='live', applies='live')]
+            return self.lua(info, **{'mod.json': {'version': '1.0.0', 'script': 'main.lua', 'variants': v, 'settings': {'version': 2, 'id': 'options', 'title': 'Demo', 'fields': fields}}})
+        FIELD = {'label': 'A', 'type': 'bool', 'default': True, 'applies': 'next-start'}
+        good = {'when': 'timer=wiiu', 'romfs': 'variants/timer-wiiu', 'x-note': 1}
+        self.assertEqual(self.package(mod([good]))['needs'], ['setting-variants'])
+        self.package(mod([dict(good, when='scene=false')]))
+        self.refused('can.t have: variants', mod([good], ''))
+        for change in ({'when': 'timer'}, {'when': 'A=b'}, {'when': 'timer=1'}, {'when': 'live=true'}, {'when': 5}, {'romfs': 'romfs/a'}, {'romfs': 'variants'}, {'romfs': 'variants/A'}, {'romfs': 'variants/a.'},
+                       {'romfs': 'variants/../a'}, {'romfs': 'variants/aux'}, {'romfs': 'variants/a/b/c/d'}, {'more': 1}):
+            self.refused('varian|Windows', mod([{**good, **change}]))
+        self.refused('0 to 8', mod([good] * 9))
+
+    def test_a_new_zip_needs_a_new_version(self):
+        entry = lambda version='1', sha='a', **more: dict({'id': 'm', 'path': 'mods/m', 'version': version, 'zip': {'sha256': sha}}, **more)
+        was = json.dumps({'mods': [entry()]})
+        self.assertEqual(b.unseen_zips([entry()], was), [])
+        self.assertEqual(b.unseen_zips([entry('2', 'b')], was), [])
+        self.assertEqual(b.unseen_zips([entry(id='new', sha='b')], was), [])
+        self.assertIn('didn\'t', b.unseen_zips([entry(sha='b')], was)[0])
+        self.assertEqual(b.unseen_zips([entry(sha='b')], 'no list'), [])
+        with tempfile.TemporaryDirectory() as tmp:   # the check of a pull request, against the list before it
+            path = Path(tmp) / 'was.json'
+            path.write_text(was, encoding='utf-8')
+            for sha, code in (('a', 0), ('b', 1)):
+                with mock.patch.object(b, 'build', lambda: ([entry(sha=sha, **{b.OLD: None})], [])), mock.patch.object(b, 'lists', lambda mods: {}), \
+                        mock.patch.object(sys, 'argv', ['x', '--check', '--was', str(path)]), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(b.main(), code)
+
+
+class Zips(unittest.TestCase):
+    """tools/mod_zip.py: what an install takes from a zip."""
+    def zip(self, *names, **how):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, 'w', how.get('method', zipfile.ZIP_DEFLATED)) as z:
+            for n in names:
+                z.writestr(n, b'data of a file ' * 9)
+        return out.getvalue()
+
+    def read(self, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'a.zip').write_bytes(data)
+            return mz.read(Path(tmp) / 'a.zip')[0]
+
+    def refused(self, why, data):
+        with self.assertRaisesRegex(ValueError, why):
+            self.read(data)
+
+    def test_what_is_taken(self):
+        own = ['M/mod.json', 'M/main.lua', 'M/a.wasm', 'M/cheats/a.txt', 'M/text/en.json', 'M/tutorial/1.jpg', 'M/card/a.png', 'M/x.dll', 'read me.txt', 'minimap/b.json']
+        taken, left = self.read(self.zip(*own, 'M/', 'M/RomFS/bdat/a.bdat', 'M/minimap/a.json', 'M/Mapscreen/b.json', 'M/collectopedia/c.png', 'M/variants/v/a.bdat', 'M/art/d.png'))
+        self.assertEqual(sorted(taken.values()), ['art/d.png', 'collectopedia/c.png', 'mapscreen/b.json', 'minimap/a.json', 'romfs/bdat/a.bdat', 'variants/v/a.bdat'])
+        self.assertEqual(left, own)
+        self.assertEqual(self.read(self.zip('romfs/mod/chr/a'))[0], {'romfs/mod/chr/a': 'romfs/chr/a'})
+        self.assertEqual(self.read(self.zip('romfs/mod'))[0], {'romfs/mod': 'romfs/mod'})
+        self.assertEqual(self.read(self.zip('contents/0100453019AA8000/romfs/a'))[0], {'contents/0100453019AA8000/romfs/a': 'romfs/a'})
+
+    def test_what_is_refused(self):
+        for why, names in (('no romfs', ['mod.json', 'chr/a']), ('no romfs', ['romfs/']), ('file named romfs', ['romfs/a', 'b/romfs']), ('several places', ['a/romfs/x', 'b/romfs/x']), ('another game', ['0100000000010000/romfs/a']),
+                           ('same file twice', ['romfs/a', 'romfs/A']), ('same file twice', ['romfs/a', 'art/x', 'Art/X']), ('no manager', ['romfs/a', '../b']),
+                           ('no manager', ['romfs/a', '/b']), ('no manager', ['romfs/a', 'c:/b']), ('no manager', ['romfs/aux.txt']), ('no manager', ['romfs/a./b']), ('too long', ['romfs/' + 'a' * 1020])):
+            with self.subTest(names=[n[:30] for n in names]):
+                self.refused(why, self.zip(*names))
+        self.refused('compressed', self.zip('romfs/a', method=zipfile.ZIP_LZMA))
+        good = self.zip('romfs/a')
+        self.refused('not a zip', b'no archive' * 9)
+        self.refused('empty', b'')
+        self.refused('encrypted', good.replace(b'PK\1\2\x14\x03\x14\0\0\0', b'PK\1\2\x14\x03\x14\0\1\0').replace(b'PK\1\2\x14\0\x14\0\0\0', b'PK\1\2\x14\0\x14\0\1\0'))
+        self.refused('Zip64', good[:-22] + b'PK\6\7' + bytes(16) + good[-22:])
+        at = good.index(b'romfs/a') + 9
+        self.refused('damaged|read', good[:at] + bytes([good[at] ^ 0x55]) + good[at + 1:])
+        self.refused('read|not a zip', good[:-30])
+        # what the readers of zips see differently
+        two = self.zip('romfs/a', 'art/b')
+        end = two.rindex(b'PK\5\6')
+        first = int.from_bytes(two[end + 16:end + 20], 'little')
+        entry = two[first:first + 46 + 7]
+        self.refused('damaged', two[:end + 10] + b'\1\0' + two[end + 12:])
+        self.refused('no file', two[:end] + entry + two[end:])
+        self.refused('no file', b'PK\3\4 and more' + good)
+        self.refused('no file', good + b'more')
+        self.refused('a file and a folder', self.zip('romfs/x', 'romfs/X/y'))
+        self.refused('a file and a folder', self.zip('romfs/x', 'romfs/x/'))
+        self.refused('two spellings', self.zip('\xc4/romfs/a', '\xe4/art/b'))
+        self.refused('__MACOSX', self.zip('M/romfs/a', '__MACOSX/M/romfs/._a'))
+        self.refused('too long', self.zip('romfs/a', 'b/' * 128 + 'c'))
+        self.refused('same file twice', good[:0] + self.zip('romfs/a', 'b/', 'c/').replace(b'c/', b'b/'))
+        self.refused('too long', self.zip('romfs/a', 'b' * 256))
+        self.refused('too long', self.zip('romfs/a', '\xe9' * 128))   # 256 bytes
+        at = two.rindex(b'PK\1\2') + 42   # where the second file is
+        self.refused('Zip64', two[:at] + b'\xff' * 4 + two[at + 4:])
+        self.refused('read|damaged', two[:at] + struct.pack('<I', len(two) - 3) + two[at + 4:])
+        empty = bytearray(self.zip('romfs/a', 'docs/'))   # an odd entry that no install takes
+        at = empty.rindex(b'PK\1\2')
+        struct.pack_into('<H', empty, at + 10, 8)
+        struct.pack_into('<IIII', empty, at + 12, 0, 0, 0, 0)
+        self.assertEqual(self.read(bytes(empty))[0], {'romfs/a': 'romfs/a'})
+        for method, sizes in ((zipfile.ZIP_DEFLATED, (134, 136)), (zipfile.ZIP_STORED, (134, 136))):   # says another size than it has, with the checksum of as much
+            for size in sizes:
+                lies = bytearray(self.zip('romfs/a', method=method))
+                at = lies.index(b'PK\1\2')
+                struct.pack_into('<I', lies, at + 16, zlib.crc32((b'data of a file ' * 9)[:size]))
+                struct.pack_into('<I', lies, at + 24, size)
+                self.refused('size', bytes(lies))
+        named = self.zip('romfs/a', 'L\xe9eme.txt')
+        self.assertEqual(self.read(named)[1], ['L\xe9eme.txt'])
+        at = named.rindex(b'PK\1\2')
+        self.refused('marked as UTF-8', named[:at + 9] + b'\0' + named[at + 10:])
+
+    def test_the_command(self):
+        data = self.zip('romfs/a', 'variants/v/a', 'main.lua')
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'mods' / 'demo'
+            folder.mkdir(parents=True)
+            info = INFO + PIN.replace(SHA_A, hashlib.sha256(data).hexdigest()).replace('size=10', f'size={len(data)}')
+            mod = {'version': '1.0.0', 'script': 'main.lua', 'variants': [{'when': 'on=true', 'romfs': 'variants/v'}], 'settings': {
+                'version': 2, 'id': 'options', 'title': 'Demo', 'fields': [{'id': 'on', 'label': 'On', 'type': 'bool', 'default': True, 'applies': 'next-start'}]}}
+            for name, text in (('info.ini', info), ('main.lua', LUA), ('mod.json', json.dumps(mod))):
+                (folder / name).write_text(text, newline='\n')
+            (Path(tmp) / 'a.zip').write_bytes(data)
+
+            def run(arg, sent=data, at='https://example.com/a.zip'):
+                reply = io.BytesIO(sent)
+                reply.geturl = lambda: at
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.object(b, 'MODS', folder.parent), mock.patch.object(mz.urllib.request, 'urlopen', lambda *a, **k: reply), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    return mz.main([arg]), out.getvalue() + err.getvalue()
+            code, said = run('demo')
+            self.assertEqual(code, 0, said)
+            self.assertIn('Installed from the zip: 2\n  romfs/a\n  variants/v/a\nLeft out: 1\n  main.lua\n', said)
+            code, said = run(str(Path(tmp) / 'a.zip'))
+            self.assertEqual((code, said.splitlines()[-2:]), (0, info.splitlines()[-2:]), said)
+            for sent, at, why in ((data + b'x', 'https://a/', 'larger'), (data[:-1], 'https://a/', 'bytes'), (data[:-1] + b'x', 'https://a/', 'another file'), (data, 'http://a/', 'without https')):
+                code, said = run('demo', sent, at)
+                self.assertTrue(code == 1 and why in said, said)
+            self.assertEqual(run('../demo')[0], 1)
+            folder.rename(folder.with_name('demo.zip'))   # an id, not a file
+            folder = folder.with_name('demo.zip')
+            self.assertIn('Installed from the zip: 2', run('demo.zip')[1])
+            (folder / 'mod.json').write_text(json.dumps(mod).replace('variants/v', 'variants/w'))
+            self.assertIn('no files for: variants/w', run('demo.zip')[1])
 
 
 class Lists(unittest.TestCase):
