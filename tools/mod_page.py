@@ -18,8 +18,9 @@ HTTPS = re.compile(r'https://[^\s"<>]+\Z')
 # Capabilities of the game a mod can need (mod.json "requires"; docs/mod-state.md in xcx-recomp). A name the game
 # doesn't have would keep the mod from everyone, so a name must be here: add it once xcx-recomp's
 # master has it.
-CAPABILITIES = ('flag-answers', 'game-events', 'mod-rules', 'patch-names', 'row-keys', 'setting-flags',
-                'setting-variants', 'settings-pages')
+CAPABILITIES = ('chest-events', 'flag-answers', 'game-events', 'mod-rules',
+                'mod-screens', 'mod-tutorials', 'patch-names', 'row-keys', 'row-like', 'row-remove', 'setting-flags',
+                'setting-variants', 'settings-pages', 'wasm-draw', 'wasm-mods')
 
 MOD_JSON_LIMIT = 65536      # what the game reads of a mod.json that names a script; plenty for the others
 TEXT_LIMIT = 65536          # a README or changelog, a collection
@@ -38,11 +39,23 @@ SHOWN_KEYS = {'id', 'name', 'version', 'scope', 'coop', 'applies', 'credits', 'c
 PAGE_KEYS = ('scope', 'coop', 'applies', 'depends', 'conflicts', 'credits', 'saves_need')
 # data for the game's tables, rules and flags; "script" makes the mod a Lua mod
 DATA_KEYS = {'features', 'options', 'flags', 'logic', 'regions', 'rewards', 'rows', 'sites'}
-OTHER_KEYS = {'script', 'api', 'requires', 'settings', 'saves_need', 'depends', 'conflicts', 'all_or_nothing',
-              'game_versions'}
+OTHER_KEYS = {'script', 'draw', 'menu', 'tutorial', 'api', 'requires', 'settings', 'saves_need', 'depends', 'conflicts',
+              'all_or_nothing', 'game_versions'}
 CARD_KEYS = {'author', 'tagline', 'points', 'category', 'tags', 'cover', 'gallery', 'video', 'hue', 'links', 'text',
              'library', 'perf', 'perf_deck'}
 PICTURE_PATH = re.compile(r'(?:pictures|card)/(?:[a-z0-9_-][a-z0-9_.-]*/)*[a-z0-9_-][a-z0-9_.-]*\.(?:png|jpg)\Z')
+WASM_NAME = re.compile(r'[a-z0-9_-]{1,58}\.wasm\Z')   # the game's rule for a script's name (mod_package.c)
+MODULE_NEEDS = {'script': 'wasm-mods', 'draw': 'wasm-draw', 'menu': 'mod-screens'}   # what names a module, and what the game asks for it
+TEXT_LANGS = ('en', *(lang for lang in LANGS if lang != 'ru'))   # the languages of the game's own screens (folder_text.c)
+TEXTS_PATH = re.compile(r'text/(?:words|%s)\.json\Z' % '|'.join(TEXT_LANGS))
+TIP_PATH = re.compile(r'tutorial/[a-z0-9_-]+\.jpg\Z')
+TEXT_NAME = re.compile(r'[a-z0-9._-]{1,63}\Z')
+WORD_NAME = re.compile(r'[A-Z0-9_]{1,31}\Z')
+BUTTONS = ('BTN_A', 'BTN_Y', 'BTN_PLUS', 'BTN_MINUS')   # words every text may have (folder_text.c)
+TEXTS_LIMIT = 256 * 1024    # bytes of one file of text/, as the game's
+SHOWN_LIMIT = 2046   # bytes of a text with its words (folder_text.c, fill)
+BUTTON_SIZE = 17   # bytes of the tag the game puts for one, the longest
+TIP_TEXT, TIP_LINES, TIP_NAME = 511, 3, 79   # bytes and lines of a page of a tutorial, bytes of its picture's path (tutorials_mod.c)
 COLLECTION_PATH = re.compile(r'collections/[a-z0-9_-][a-z0-9_.-]*\.json\Z')
 DOC_PATH = re.compile(r'(?:README|CHANGELOG)(?:\.([A-Za-z-]+))?\.md\Z')
 # names Windows keeps for devices, with any ending: git can't check out a repository that has one
@@ -355,8 +368,9 @@ def check_logic(logic):
             fail(f'{at} needs "do" or "else"')
 
 
-def check_mod_json(data, mid, script):
-    """A hosted mod's mod.json, checked. script: whether it is the mod's manifest (there is a main.lua and no mod.ini)."""
+def check_mod_json(data, mid, script, modules=()):
+    """A hosted mod's mod.json, checked. script: whether it is the manifest of a mod with a main.lua (there is no mod.ini).
+    modules: the names of the mod's .wasm files, each of which "script", "draw" or "menu" must name."""
     whole = read_json(data, 'mod.json', MOD_JSON_LIMIT)
     m = without_notes(whole)
     extra = sorted(k for k in m if k not in SHOWN_KEYS | DATA_KEYS | OTHER_KEYS)
@@ -364,7 +378,34 @@ def check_mod_json(data, mid, script):
         fail(f'mod.json has a key a mod of this library can\'t have: {", ".join(extra)}')
     if m.get('id', mid) != mid:
         fail('mod.json: "id" differs from the folder name')
-    if script != ('script' in m) or script and m['script'] != 'main.lua':
+    if 'menu' in m:
+        menu = keys(m['menu'], 'mod.json: "menu"', ('list', 'label', 'screen'))
+        one_of(menu.get('list'), 'mod.json: "menu.list"', ('intel',))
+        text(menu.get('label'), 'mod.json: "menu.label"', 95)
+    used = modules_of(m)
+    for k, name in used.items():
+        if isinstance(name, str) and name.endswith('.wasm') and name not in modules:
+            fail(f'mod.json: "{k}" names {name}, which is not in the mod\'s folder')
+        if k != 'script' and name not in modules:
+            fail(f'mod.json: "{k}" must name a .wasm file of the mod')
+    unused = sorted(set(modules) - {v for v in used.values() if isinstance(v, str)})
+    if unused:
+        fail(f'mod.json names {", ".join(unused)} neither as "script" nor as "draw" or the "screen" of "menu"')
+    asked = listed(m.get('requires', []), 'mod.json: "requires"', 32)
+    for k, name in used.items():
+        if name in modules and MODULE_NEEDS[k] not in asked:
+            fail(f'mod.json: "{k}" needs "requires": ["{MODULE_NEEDS[k]}"], so that a game that can\'t run it leaves the mod out')
+    if modules:   # the game compares these as they are written, without reading escapes such as \\u0061
+        k = escaped(data.decode('utf-8'), ('script', 'draw', 'requires', 'id', 'menu', 'coop', 'version', 'api'))
+        if k:
+            fail(f'mod.json: "{k}" must be written without escapes (\\)')
+    if m.get('script') in modules:
+        if script:
+            fail('a mod has one script: main.lua or a .wasm')
+        if m.get('api', 2) != 2:
+            fail('mod.json: a .wasm script is "api": 2')
+        script = True
+    elif script != ('script' in m) or script and m['script'] != 'main.lua':
         fail('mod.json: "script": "main.lua" belongs to a mod with a main.lua and no mod.ini' if not script else
              'mod.json needs "script": "main.lua" (or add a mod.ini)')
     if 'api' in m and (not script or type(m['api']) is not int or m['api'] not in (1, 2)):
@@ -398,6 +439,128 @@ def check_mod_json(data, mid, script):
             fail('mod.json: "game_versions" are versions such as "2.0.0"')
     needs(m, script)
     return m
+
+
+def escaped(raw, wanted):
+    """The first key of the JSON object raw, itself or what it holds written with an escape: any such key, and what one of wanted
+    holds. None: there is none."""
+    depth, key = 0, None
+    for t in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}\[\]]', raw):
+        s = t.group()
+        if s in '{[':
+            depth += 1
+        elif s in '}]':
+            depth -= 1
+        elif depth == 1 and re.match(r'\s*:', raw[t.end():]):
+            key = json.loads(s)
+            if '\\' in s:
+                return key
+        elif '\\' in s and key in wanted:
+            return key
+    return None
+
+
+def modules_of(m):
+    """{key: the file it names} of the three places a mod.json can name a module in."""
+    menu = m.get('menu')
+    out = {k: m[k] for k in ('script', 'draw') if k in m}
+    return dict(out, menu=menu.get('screen')) if isinstance(menu, dict) else out
+
+
+def shown_size(v, words_of):
+    """The bytes of a text as the game shows it: with its words filled in, and the tag of a button."""
+    return len(re.sub(r'\{([A-Z0-9_]{1,31})\}', lambda w: 'x' * words_of.get(w[1], BUTTON_SIZE), v).encode())
+
+
+def check_texts(files, m):
+    """text/ and tutorial/ (docs/mod-folders.md in xcx-recomp), and what the mod.json m says of them: a page's label and the
+    tutorial."""
+    texts, words_of = {}, {}
+    for n, data in files.items():
+        if not TEXTS_PATH.match(n):
+            continue
+        words = n == 'text/words.json'
+        t = keys(read_json(data, n, TEXTS_LIMIT), n, ('format', 'words' if words else 'texts'))
+        if type(t.get('format')) is not int or t['format'] != 1:
+            fail(f'{n}: "format" must be 1')
+        held = t.get('words' if words else 'texts')
+        if not isinstance(held, dict) or len(held) > (256 if words else 1024):   # 1024: what a mod's page can use
+            fail(f'{n}: "{"words" if words else "texts"}" must be an object of at most {256 if words else 1024}')
+        for name, v in held.items():
+            at = f'{n}: "{name}"'
+            if not (WORD_NAME if words else TEXT_NAME).match(name):
+                fail(f'{at} is no name for a {"word" if words else "text"}')
+            if words:
+                keys(v, at, ('table', 'row', 'en'))
+                if not isinstance(v.get('table'), str) or not re.fullmatch('[0-9A-F]{8}', v['table']) or type(v.get('row')) is not int or not 0 <= v['row'] < 1 << 31:
+                    fail(f'{at} needs a "table" of 8 digits (0-9 A-F) and a "row"')
+                text(v.get('en'), f'{at}: "en"', 127)
+            else:
+                if not isinstance(v, str):
+                    fail(f'{at} must be a text')
+                text(v.replace('\n', ' '), at, SHOWN_LIMIT)
+        if words:
+            words_of = {w: len(v['en'].encode()) for w, v in held.items()}
+        else:
+            texts[n[5:-5]] = held
+    if texts and 'en' not in texts:
+        fail('text/en.json is missing: a text without a translation is shown in English')
+    english = texts.get('en', {})
+    for lang, held in texts.items():
+        extra = sorted(set(held) - set(english))
+        if extra:
+            fail(f'text/{lang}.json has a text that text/en.json doesn\'t: {extra[0]}')
+    if 'en' in texts:
+        for lang, held in texts.items():
+            for name, v in held.items():
+                for w in re.findall(r'\{([A-Z0-9_]{1,31})\}', v):
+                    if w not in words_of and w not in BUTTONS:
+                        fail(f'text/{lang}.json: "{name}" has {{{w}}}, which text/words.json does not say')
+                if shown_size(v, words_of) > SHOWN_LIMIT:
+                    fail(f'text/{lang}.json: "{name}" has more than {SHOWN_LIMIT} bytes with its words filled in')
+    label = m.get('menu', {}).get('label', '')
+    if re.search('[{}]', label) and (label[:1] + label[-1:] != '{}' or label[1:-1] not in english):
+        fail('mod.json: "menu.label" must be a text as it is, or {name} alone, with the name of a text in text/en.json')
+    shown, tip = set(), m.get('tutorial')
+    if 'tutorial' in m:
+        keys(tip, 'mod.json: "tutorial"', ('id', 'tab', 'title', 'pages', 'opens'))
+        one_of(tip.get('tab'), 'mod.json: "tutorial.tab"', ('combat', 'field', 'menu', 'system'))
+        if 'opens' in tip:
+            one_of(tip['opens'], 'mod.json: "tutorial.opens"', ('start',))
+        names = [('title', tip.get('title'))]
+        for i, p in enumerate(listed(tip.get('pages'), 'mod.json: "tutorial.pages"', 8, 1)):
+            names.append((f'pages[{i}].text', keys(p, f'mod.json: "tutorial.pages[{i}]"', ('picture', 'text')).get('text')))
+            if 'picture' in p:
+                if not isinstance(p['picture'], str) or not TIP_PATH.match(p['picture']) or len(p['picture']) > TIP_NAME or p['picture'] not in files:
+                    fail(f'mod.json: "tutorial.pages[{i}].picture" must name a file of the mod such as tutorial/1.jpg')
+                shown.add(p['picture'])
+        for at, name in names:
+            if not isinstance(name, str) or name not in english:
+                fail(f'mod.json: "tutorial.{at}" must be the name of a text in text/en.json')
+            for lang, held in texts.items():
+                v, lines, what = held.get(name, ''), TIP_LINES, 'a page'
+                if at == 'title':
+                    lines, what = 1, 'the title'
+                size = shown_size(v, words_of)
+                if size > TIP_TEXT or v.count('\n') >= lines:
+                    fail(f'text/{lang}.json: "{name}" is {what} of the tutorial, with at most {lines} line{"s"[:lines - 1]} and {TIP_TEXT} bytes, '
+                         f'its words filled in and {BUTTON_SIZE} bytes for each button')
+    for n, data in files.items():
+        if TIP_PATH.match(n):
+            if n not in shown:
+                fail(f'{n} is on no page of the mod\'s tutorial')
+            if len(data) > PICTURE_LIMIT or not baseline(data) or picture_size(data) != (704, 400):
+                fail(f'{n} must be a baseline JPEG of 704 x 400 and at most {PICTURE_LIMIT // 1024} KB')
+
+
+def baseline(data):
+    """Whether a JPEG is of the one kind the game's tip window reads: its first frame is a baseline one, and it has an end."""
+    i = 2
+    while data[:2] == b'\xff\xd8' and i + 4 <= len(data) and data[i] == 0xFF:
+        if data[i + 1] in (0xC0, 0xC1, 0xC2, 0xC3):
+            return data[i + 1] == 0xC0 and b'\xff\xd9' in data[i:]
+        i += 2 + struct.unpack('>H', data[i + 2:i + 4])[0]
+    return False
 
 
 def check_needs(names, where):
