@@ -35,14 +35,15 @@ A package is mods/<id>/ with info.ini, which only this list reads, and one of:
   mod.ini + main.lua   a Lua mod, maybe with a mod.json for its page and settings
   mod.json + main.lua  a Lua mod whose mod.json names the script; it may also have rules, flags and the like
   mod.json + x.wasm    a mod whose mod.json names a WebAssembly module as its "script", its "draw" or its page ("menu")
-  mod.json             a mod of settings, rules, flags or collections, without a script (kind "romfs": it is switched
-                       in the same list as a game-file mod)
+  mod.json             a mod of settings, rules, flags, features of the game or collections, without a script (kind "romfs":
+                       it is switched in the same list as a game-file mod)
 and the files its page uses: README.md, CHANGELOG.md, their translations, pictures/, card/, collections/, and with a mod.json
-alone the words and tutorial it shows in the game: text/<language>.json, tutorial/<name>.jpg. The checks
+alone the words and tutorial it shows in the game: text/<language>.json, tutorial/<name>.jpg, its artwork, art/<name>.png, and
+its patches of the game's files, romfs/ (page.check_patches). The checks
 follow the game's own loader (runtime/mod_package.c in xcx-recomp) and tools/mod_page.py. Native providers (provider.ini,
 native/) are not accepted here: they are trusted code and need a review of their own. A .wasm is not, since the game runs
-it in a sandbox, but nobody can read one: its source comes with it, in src/ or as a link to one commit (check_source). Nor is romfs/: files made for the
-game's own stay on their author's page. A mod that has both names the zip with them in its info.ini, as url=, sha256= and size=: the
+it in a sandbox, but nobody can read one: its source comes with it, in src/ or as a link to one commit (check_source). In romfs/ only patches are: whole files made for
+the game stay on their author's page. A mod that has both a program and such files names the zip with them in its info.ini, as url=, sha256= and size=: the
 manager takes romfs/ from there and the rest from here (tools/mod_zip.py lists what it takes).
 
 An entry of links/ may have a folder links/<id>/ with cover.jpg (or .png) and 1.jpg to 8.jpg, shown before the mod is
@@ -65,6 +66,7 @@ INDEX3 = ROOT / 'index-3.json'
 INDEX4 = ROOT / 'index-4.json'
 INSTALL = 1   # the ways to install an entry of index-4.json; raised when one is added that its readers don't know
 INSTALL_ZIP = 3    # a hosted mod with "zip", its game files on the author's page: romfs/ and tools/mod_zip.py's BESIDE of it, nothing else
+INSTALL_PATCH = 4  # art/ or romfs/ among the files, or "features" in the mod.json: with neither a zip nor a mod.ini
 INSTALL_WASM = 2   # 1 and .wasm, text/ or tutorial/ among the files: a reader of 1 alone refuses those, and says a newer game has the mod
 ID, VERSION = page.ID, page.VERSION
 MANIFEST_KEYS = {'id', 'api', 'language', 'version', 'name', 'requires', 'coop'}
@@ -112,6 +114,7 @@ HTTPS = page.HTTPS
 OLD_FILES = {'mod.ini', 'main.lua', 'info.ini', 'README.md', 'LICENSE', 'LICENSE.txt'}   # what older managers install
 CODE_FILES = OLD_FILES - {'README.md'} | {'mod.json'}
 MODULE = '_module'    # a key of an entry while it is built: the SHA-256 of its .wasm files, by what they are for
+PATCHES = '_patches'  # a key of an entry while it is built: what a review is told of its romfs/
 OLD = '_old'          # a key of an entry while it is built: its form in index.json and index-3.json, None when it has none
 
 
@@ -157,14 +160,14 @@ def package_files(folder):
             continue
         known = (name in CODE_FILES or page.doc_lang(name) or page.PICTURE_PATH.match(name) or
                  page.COLLECTION_PATH.match(name) or page.WASM_NAME.match(name) or SRC_PATH.match(name) or
-                 page.TEXTS_PATH.match(name) or page.TIP_PATH.match(name))
+                 page.TEXTS_PATH.match(name) or page.TIP_PATH.match(name) or page.is_artwork(name) or page.is_patch(name))
         if not known or len(name) > page.PATH_LIMIT:
             raise ValueError(f'unexpected file: {name}')
         page.check_name(name)
         out[name] = p.read_bytes()
         if not out[name]:
             raise ValueError(f'{name} is empty')
-        if not name.endswith(('.png', '.jpg', '.wasm')) and b'\r' in out[name]:   # git stores LF, and the hash is of what git stores
+        if not name.endswith(('.png', '.jpg', '.wasm', '.xpatch')) and b'\r' in out[name]:   # git stores LF, and the hash is of what git stores
             raise ValueError(f'{name} has Windows line endings: save it with LF')
         if sum(not n.startswith('src/') for n in out) > page.FILES_LIMIT:   # what players download
             raise ValueError(f'more than {page.FILES_LIMIT} files')
@@ -209,8 +212,10 @@ def file_entry(name, data):
 
 
 def check_pictures(files, cover, gallery, others):
-    """The pictures among files: each one used, within the limits. Those of a tutorial are page.check_texts's, but for the total."""
-    names = {n for n in files if n.endswith(('.png', '.jpg')) and not page.TIP_PATH.match(n)}
+    """The pictures among files: each one used, within the limits. Those of a tutorial are page.check_texts's, but for the total,
+    and nothing says which of art/ are used."""
+    art = {n for n in files if page.is_artwork(n)}
+    names = {n for n in files if n.endswith(('.png', '.jpg')) and not page.TIP_PATH.match(n)} - art
     used = {n for n in (cover, *gallery, *others) if n}
     if used - names:
         raise ValueError(f'missing pictures: {", ".join(sorted(used - names))}')
@@ -218,6 +223,8 @@ def check_pictures(files, cover, gallery, others):
         raise ValueError(f'pictures nothing shows: {", ".join(sorted(names - used))}')
     for n in sorted(names):
         page.check_picture(n, files[n], cover=n == cover, wide=n == cover or n in gallery)
+    for n in sorted(art):
+        page.check_picture(n, files[n], wide=False)
     total = sum(len(d) for n, d in files.items() if n.endswith(('.png', '.jpg')))
     if total > page.PICTURES_LIMIT:
         raise ValueError(f'the pictures have {total // 1024} KB together; at most {page.PICTURES_LIMIT // 1024} KB')
@@ -464,6 +471,9 @@ def check_package(folder):
         raise ValueError('a .wasm file is named by mod.json, in a mod without a mod.ini')
     if ini and spoken:
         raise ValueError(f'{spoken[0]} has no effect beside a mod.ini; leave out mod.ini and name the script in mod.json')
+    fourth = [n for n in files if n.startswith(('art/', 'romfs/'))]
+    if ini and fourth:
+        raise ValueError(f'{fourth[0]} can\'t go with a mod.ini; leave it out and name the script in mod.json')
     if 'info.ini' not in files:
         raise ValueError('info.ini is missing')
     if not ini and not mj:
@@ -486,13 +496,17 @@ def check_package(folder):
                 raise ValueError(f'mod.ini and mod.json give a different {key}')
         if {'both': 'shared'}.get(j.get('coop'), j.get('coop', m.get('coop', 'shared'))) != m.get('coop', 'shared'):
             raise ValueError('mod.ini and mod.json give a different coop')
+    fourth += ['"features"'] if 'features' in j else []
+    if pin and fourth:
+        raise ValueError(f'a mod whose game files are in a zip can\'t have {fourth[0]} here: the game installs one or the other')
+    patches = page.check_patches(files)
     page.check_texts(files, j)
     if not ini and 'version' not in j:
         raise ValueError('mod.json needs a "version"')
     if not ini and len(mid) > 63:   # what the game keeps of the id for a mod.json's flags and rules
         raise ValueError('the id of a mod without a mod.ini has at most 63 characters')
     script = lua or 'script' in j
-    if not script and not pin and not set(j) & {'draw', 'menu', 'tutorial'} and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
+    if not script and not pin and not patches and not set(j) & {'draw', 'menu', 'tutorial'} and not (set(j) & (page.DATA_KEYS | {'settings'}) or any(n.startswith('collections/') for n in files)):
         raise ValueError('the mod does nothing: no script, and a mod.json without settings, logic, flags or the like')
     if lua:
         src = files['main.lua']
@@ -525,13 +539,15 @@ def check_package(folder):
     entry['files'] = [file_entry(n, d) for n, d in files.items() if not n.startswith('src/')]
     if pin:
         entry['zip'] = pin
-    elif not script:
+    elif not script and not patches:
         entry['gamefiles'] = 'no'
+    if patches:
+        entry[PATCHES] = patches
     if modules:
         entry[MODULE] = {k: hashlib.sha256(files[j[k]]).hexdigest() for k in ('script', 'draw') if j.get(k) in modules}
     coop = {'coop': m['coop']} if m.get('coop') else {}   # mod.ini's, for a page the mod.json gives none
     return finish(entry, old, page.needs(j, script), page.page_of({**coop, **j}, descriptions(info)),
-                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_ZIP if pin else INSTALL_WASM if modules or spoken else INSTALL)
+                  pictures(f'mods/{mid}', files, card.get('cover'), gallery), INSTALL_ZIP if pin else INSTALL_PATCH if fourth else INSTALL_WASM if modules or spoken else INSTALL)
 
 
 def finish(entry, old, needs, shown, pics, install=INSTALL):
@@ -767,7 +783,7 @@ def lists(mods):
     old = [m[OLD] for m in mods if m[OLD]]
     return {INDEX: dump({'format': 2, 'mods': [m for m in old if for_every_manager(m)]}),
             INDEX3: dump({'format': 3, 'mods': old}),
-            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE)} for m in mods]})}
+            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE, PATCHES)} for m in mods]})}
 
 
 def main():
@@ -803,9 +819,12 @@ def main():
         elif same:   # a mod that isn't out yet may keep its version
             print('\n'.join(same), file=sys.stderr)
     for e in errors:
-        print(e, file=sys.stderr)
+        print(page.CONTROL.sub('?', e), file=sys.stderr)   # names and keys of a pull request end in the log of its check
     if errors:
         return 1
+    for m in mods:
+        if PATCHES in m:
+            print(f'mods/{m["id"]}: {m[PATCHES]}')
     newer = [m['id'] for m in mods if not m[OLD]]
     if newer:
         print(f'only in index-4.json, as they need a game that reads it: {", ".join(newer)}')
