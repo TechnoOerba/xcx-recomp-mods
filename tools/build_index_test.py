@@ -36,6 +36,11 @@ def jpeg(w=1280, h=720, size=0):
     return head + b'\0' * (size - len(head))
 
 
+def png(w=64, h=64):
+    """The start of a PNG, likewise."""
+    return b'\x89PNG\r\n\x1a\n' + struct.pack('>I4sII', 13, b'IHDR', w, h)
+
+
 class Links(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -144,13 +149,13 @@ class Links(unittest.TestCase):
     def test_pictures_category_and_translations(self):
         self.pictures(cover=jpeg(), _1=jpeg(1920, 1080), _2=jpeg())
         url = f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n'
-        more = 'category=gear,visuals\ndescription.ru=\u041e\u0434\u043d\u043e.\n'
+        more = 'category=gear,visuals\ndescription.nl=E\u00e9n regel.\n'
         self.refused(TOP + url + more)   # whose pictures?
         e = self.link(TOP + url + more + 'pictures_from=Someone, on the mod\'s page\n')
         self.assertEqual(e['pictures']['path'], 'links/example')
         self.assertEqual([p['name'] for p in e['pictures']['gallery']], ['1.jpg', '2.jpg'])
         self.assertEqual(e['about']['card'], {'category': ['gear', 'visuals'],
-                                              'text': {'ru': {'tagline': '\u041e\u0434\u043d\u043e.'}}})
+                                              'text': {'nl': {'tagline': 'E\u00e9n regel.'}}})
         self.assertEqual(set(e['_old']) & {'about', 'pictures', 'needs', 'install'}, set())
         self.refused(TOP + url + 'category=weapons\n')
         (self.dir / 'example' / '2.jpg').rename(self.dir / 'example' / '3.jpg')
@@ -253,7 +258,7 @@ class Packages(unittest.TestCase):
 
     def test_a_page_leaves_an_old_mod_in_the_old_lists(self):
         files = self.lua(**{'mod.json': {'id': 'demo', 'card': CARD}, 'README.md': '![a](pictures/1.jpg)\n',
-                            'README.ru.md': 'x', 'CHANGELOG.md': 'y', **PICS})
+                            'README.pt.md': 'x', 'CHANGELOG.md': 'y', **PICS})
         e = self.package(files)
         self.assertEqual([f['name'] for f in e['_old']['files']], ['README.md', 'info.ini', 'main.lua', 'mod.ini'])
         self.assertEqual({f['name'] for f in e['files']}, set(files))
@@ -296,8 +301,7 @@ class Packages(unittest.TestCase):
         self.package(mod(rules=[rule] * 64))
         self.refused('rules must be a list of at most 64', mod(rules=[rule] * 65))
         self.refused('values must be an object', mod(values=[]))
-        for part in ('x-note', 'feats'):   # the game would leave out all rules
-            self.refused(f'does not know: {part}', mod(rules=[rule], **{part: {}}))
+        self.refused('does not know: x-note', mod(rules=[rule], **{'x-note': {}}))   # the game would leave out all rules
         self.refused('may have', mod(rules=[dict(rule, **{'x-note': 'a'})]))
         for why, r in {'needs "do" or "else"': {'on': 'save.loaded', 'do': []}, 'needs "on"': {'do': ['a']},
                        '"do" must be': {'on': 'x', 'do': ['a'] * 9}, '"else" must be': {'on': 'x', 'do': ['a'], 'else': 'b'},
@@ -321,10 +325,13 @@ class Packages(unittest.TestCase):
             with self.subTest(why):
                 self.refused(why, m)
         self.package(mod(id='title'))
+        self.package(mod({'aliases': ['a' * 32] * 8}))
         self.package(mod(text={lang: {'title': 'T'} for lang in b.page.LANGS[:8]}))
         for why, m in {'keeps the id title': mod({'id': 'title'}), 'actions': mod(actions=[]), 'needs "version": 2': mod(version=1, text={}),
                        'at most 8 languages': mod(text={lang: {} for lang in b.page.LANGS}),
-                       'does not know: aliases': mod({'aliases': ['a']})}.items():
+                       'does not know: alias$': mod({'alias': ['a']}), 'list of 0 to 8': mod({'aliases': ['a'] * 9}),
+                       'aliases is longer than 32': mod({'aliases': ['a' * 33]}), 'aliases must be a text': mod({'aliases': ['']}),
+                       'option of that id': mod({'aliases': ['a'], 'options': [{'id': o, 'label': o} for o in ('a', 'aliases')]})}.items():
             with self.subTest(why):
                 self.refused(why, m)
 
@@ -363,7 +370,8 @@ class Packages(unittest.TestCase):
     def test_texts(self):
         self.refused('LF', self.lua(**{'main.lua': LUA.replace('\n', '\r\n')}))
         for why, line in {'https': 'homepage=javascript:alert(1)\n', 'longer than 199': f'homepage=https://e.com/{"a" * 200}\n',
-                          'longer than 160': f'description.ru={"\u0414" * 81}\n', 'control': 'description.ru=a\u202eb\n'}.items():
+                          'longer than 160': f'description.nl={"\u00e9" * 81}\n', 'control': 'description.nl=a\u202eb\n',
+                          'unknown or malformed': 'description.ru=a\n'}.items():
             with self.subTest(why):
                 self.refused(why, self.lua(**{'info.ini': INFO + line}))
         self.refused('control', self.lua(**{'info.ini': INFO.replace('One', 'One\u2028')}))
@@ -415,13 +423,16 @@ class Packages(unittest.TestCase):
         del shelves['collections/s4.json']
         self.package(self.lua(**shelves))
         docs = {f'{d}{lang}.md': 'x' for d in ('README', 'CHANGELOG') for lang in ['', *('.' + x for x in b.page.LANGS)]}
-        pics = {f'pictures/{i}.jpg': jpeg() for i in range(26)}   # with the 3 of lua() and the 20 docs: 49
-        self.refused('more than 48 files', self.lua(**docs, **pics))
+        pics = {f'pictures/{i}.jpg': jpeg() for i in range(40)}   # with the 3 of lua() and the 22 docs: 65
+        self.refused('more than 64 files', self.lua(**docs, **pics))
+        art = {f'art/{i}.png': png() for i in range(62)}   # with the 2 others
+        self.package({'mod.json': RULES, 'info.ini': INFO, **art})
+        self.refused('more than 64 files', {'mod.json': RULES, 'info.ini': INFO, **art, 'art/a.png': png()})
         self.refused('larger than 65536', self.lua(**{'README.md': 'x' * 65537}))
         self.refused('larger than 65536', self.lua(**{'mod.json': '{"x-a": "' + 'x' * 65536 + '"}'}))
 
     def test_files_that_are_no_part_of_a_package(self):
-        for name in ('romfs/bdat/a.json', 'native/a.dll', 'provider.ini', 'notes.txt', 'README.example.md', 'README.xx.md',
+        for name in ('native/a.dll', 'provider.ini', 'notes.txt', 'README.example.md', 'README.xx.md',
                      'pictures/A.jpg', 'pictures/a.webp', 'sub/main.lua', 'cheats/0123456789abcdef.txt', 'library.ini',
                      'pictures/a.exe', 'pictures/.a.jpg'):
             with self.subTest(name):
@@ -449,7 +460,7 @@ class Packages(unittest.TestCase):
     def test_mod_json_mistakes(self):
         for why, j in {'does not know: tag line': {'card': {'tag line': 'x'}}, 'one of: battle': {'card': {'category': 'x'}},
                        'longer than 160': {'card': {'tagline': 'x' * 161}}, 'https': {'card': {'video': 'http://e.com/a'}},
-                       "can't have: build": {'build': 'facial-hair'}, 'differs from the folder': {'id': 'other'},
+                       "can't have: builds": {'builds': 'facial-hair'}, 'differs from the folder': {'id': 'other'},
                        'different version': {'version': '2.0.0'}, 'different coop': {'coop': 'local'},
                        'hue': {'card': {'hue': 360}}, 'list of 0 to 8': {'depends': [{'id': 'a'}] * 9}}.items():
             with self.subTest(why):
@@ -538,7 +549,7 @@ class Packages(unittest.TestCase):
                          (dict(TUTORIAL, title='no'), 'tutorial.title'), (dict(TUTORIAL, pages=[{'text': 'page.1', 'picture': 'pictures/1.jpg'}]), 'must name a file')):
             with self.subTest(tip):
                 self.refused(why, files(dict(j, tutorial=tip)))
-        for name in ('text/ru.json', 'text/DE.json', 'text/a/en.json', 'tutorial/1.png', 'tutorial/A.jpg', 'art/a.png'):
+        for name in ('text/ru.json', 'text/nl.json', 'text/pt.json', 'text/DE.json', 'text/a/en.json', 'tutorial/1.png', 'tutorial/A.jpg'):
             self.refused('unexpected file', files(**{name: b'x'}))
         self.refused('no effect beside a mod.ini', self.lua(**{'text/en.json': WORDS}))
         self.refused('no effect beside a mod.ini', self.lua(**{'mod.json': {'tutorial': TUTORIAL}}))
@@ -719,6 +730,237 @@ class Packages(unittest.TestCase):
                 b.package_files(folder)
 
 
+TABLE = {'patch': True, 'rows': [{'$id': 12, 'Price': 500}, {'$name': 'own', '$like': 7, 'Level': 52, 'Text': 'A line of my own.'}]}
+GROUPS = {'groups': [{'name': 'pack', 'like': 120, 'enemies': [['@row:own', 100]], 'count': 2, 'points': [{'x': 1, 'y': 2.5, 'z': 3}] * 2}]}
+
+
+def xpatch(*ops, version=1, size=None, source=100):
+    """A file patch of these parts: (offset, length) of the game's copy, bytes of its own, or the name of a number of 4 bytes."""
+    out, made = b'', 0
+    for op in ops:
+        made += op[1] if isinstance(op, tuple) else 4 if isinstance(op, str) else len(op)
+        out += (struct.pack('<BII', 1, *op) if isinstance(op, tuple) else struct.pack('<BBBB', 3, 4, 0, len(op)) + op.encode() if isinstance(op, str) else
+                struct.pack('<BI', 2, len(op)) + op)
+    return b'XPAT' + struct.pack('<IIQIQ', version, source, 0, made if size is None else size, 0) + out
+
+
+class Patches(unittest.TestCase):
+    """Way 4: a mod with patches of the game's files, artwork, or a feature of the game's own code."""
+    package, refused, wasm = Packages.package, Packages.refused, Packages.wasm
+
+    def mod(self, files=(), **more):
+        return {'mod.json': {'version': '1.0.0', **more}, 'info.ini': INFO, **dict(files)}
+
+    def test_who_gets_it(self):
+        table = {'romfs/bdat/common/FLD_GameCondition.json': TABLE}
+        way = lambda e: (e['install'], e['kind'], e.get('gamefiles'), e['_old'])
+        self.assertEqual(way(self.package(self.mod(table))), (4, 'romfs', None, None))
+        self.assertEqual(way(self.package(self.mod({**table, 'main.lua': LUA}, script='main.lua'))), (4, 'lua', None, None))
+        self.assertEqual(way(self.package(self.wasm(**table))), (4, 'lua', None, None))
+        self.assertEqual(way(self.package(self.mod(features=['feats']))), (4, 'romfs', 'no', None))
+        self.assertEqual(way(self.package(self.mod({'art/frame/a.png': png()}, flags=[]))), (4, 'romfs', 'no', None))
+        self.assertEqual(way(self.package(self.mod(positions={'back': [6]}))), (1, 'romfs', 'no', None))
+        self.assertEqual(way(self.package(self.mod(build='facial-hair', requires=['mod-builds']))), (1, 'romfs', 'no', None))
+        self.assertEqual({f['name'] for f in self.package(self.mod(table))['files']}, {'mod.json', 'info.ini', *table})
+        ini = {'mod.ini': INI % 1, 'main.lua': LUA, 'info.ini': INFO}
+        for more, why in ((table, 'with a mod.ini'), ({'art/a.png': png()}, 'with a mod.ini'), ({'mod.json': {'features': ['feats']}}, 'no effect'),
+                          ({'mod.json': {'positions': {'back': [6]}}}, 'no effect'), ({'mod.json': {'build': 'facial-hair', 'requires': ['mod-builds']}}, 'no effect')):
+            self.refused(why, {**ini, **more})
+        self.refused('does nothing', self.mod({'art/a.png': png()}))
+
+    def test_names(self):
+        # the names of xcx-recomp's tests/mods_manager_test.py (test_what_an_entry_of_way_4_may_hold)
+        def takes(name):
+            try:
+                b.page.check_name(name)
+            except ValueError:
+                return False
+            return len(name) <= b.page.PATH_LIMIT and (b.page.is_patch(name) or b.page.is_artwork(name))
+        for name in ('romfs/a/b.c/D_-.xpatch', 'romfs/mod.json', 'romfs/model/a.json', 'romfs/a/mod/b.json', 'romfs/console.json', 'romfs/com.json',
+                     'romfs/com10.json', 'romfs/_a.json', 'art/romfs.png', 'art/my-romfs/a.png', 'art/a.b/c.png', 'art/a-1.jpg', 'romfs/' + 'a' * 85 + '.json'):
+            self.assertTrue(takes(name), name)
+        for name in ('romfs/../a.json', 'romfs/./a.json', 'romfs/.a.json', 'romfs/a/.b/c.json', 'romfs/a./b.json', 'romfs//a.json', 'romfs/a.json/', 'romfs/.json',
+                     'romfs/a.bdat', 'romfs/a.JSON', 'romfs/a', 'romfs/a.json\n', 'romfs/a b.json', 'romfs/a\\b.json', 'romfs/\u00e9.json', 'romfs/a:b.json',
+                     'romfs/con.json', 'romfs/AUX/a.json', 'romfs/a/Nul.x.json', 'romfs/com1.xpatch', 'romfs/LPT9.json', 'romfs/a.alias', 'romfs/mod/a.json',
+                     'romfs/MOD/a.json', 'Romfs/a.json', 'a.xpatch', 'romfs/' + 'a' * 86 + '.json', 'art/A.png', 'art/a.json', 'art/../a.png', 'art/.a.png',
+                     'art/a.png\n', 'art/con.png', 'art/a./b.png', 'art/b/romfs/a.png', 'art/romfs/a.png', 'art', 'romfs'):
+            self.assertFalse(takes(name), name)
+        for name in ('romfs/bdat/common/a.bdat', 'romfs/chr/a.wimdo', 'romfs/mod/bdat/common/a.json', 'art/romfs/a.png', 'art/A.png'):
+            self.refused('unexpected file', self.mod({name: b'x'}, flags=[]))
+
+    def test_places_in_romfs(self):
+        patch = xpatch((0, 9), b'mine')
+        for name, data in (('romfs/bdat/us/common_ms/a.json', TABLE), ('romfs/gimmick/1501/arrangement_enemypopdata/a.json', GROUPS), ('romfs/script/us/a.sb.xpatch', patch),
+                           ('romfs/a.xpatch', patch)):
+            self.package(self.mod({name: data}))
+        for name, data in (('romfs/a.json', TABLE), ('romfs/bdat/a.json', TABLE), ('romfs/bdat/xx/common_ms/a.json', TABLE), ('romfs/bdat/us/a/b/c.json', TABLE), ('romfs/Bdat/common/a.json', TABLE), ('romfs/bdat/common/a.xpatch', patch), ('romfs/Bdat/common/a.xpatch', patch),
+                           ('romfs/gimmick/1501/arrangement_itempopdata/a.json', GROUPS), ('romfs/gimmick/arrangement_enemypopdata/a.json', GROUPS),
+                           ('romfs/zone/a.json', {'runs': []})):
+            with self.subTest(name):
+                self.refused('romfs/ holds', self.mod({name: data}))
+
+    def test_tables(self):
+        table = lambda t: self.mod({'romfs/bdat/common/a.json': t})
+        rows = lambda *r: table({'patch': True, 'rows': list(r)})
+        self.package(rows({'$id': 1, '$remove': True}, {'$of': 'other/row', 'a': '@row:own'}, {'<554EE944>': 1.5}))
+        for t in ({'rows': TABLE['rows']}, dict(TABLE, patch=1), dict(TABLE, patch=False)):
+            self.refused('needs "patch": true', table(t))
+        self.refused('does not know: schema', table(dict(TABLE, schema=[])))
+        self.refused('does not know: table', table(dict(TABLE, table='New')))
+        self.refused('list of 1 to', table({'patch': True, 'rows': []}))
+        self.refused('row 1 must be an object', rows({'a': 1}, 5))
+        self.refused(r'row 0 has \$copy', rows({'$copy': 1}))
+        for v in ({'a': 1}, [1], None, True):
+            self.refused('no number or text', rows({'a': v}))
+        self.package(rows({'$name': 'n' * 95, 'a': 'two\nlines'}, {'$key': 'k', '$like': 0}, {'$remove': True, '<554EE944>': 'KEY'}, {'$remove': True, '$id': 3, 'label': 'a'}, {'$of': 'o' * 64 + '/' + 'n' * 95, 'a': 1}, {'$id': 4, '$remove': False, 'a': 1}))
+        for bad, why in (({'$id': 'x'}, 'number of a row'), ({'$id': 1.0}, 'number of a row'), ({'$id': -4}, 'number of a row'), ({'$id': True}, 'no number'), ({'$like': '7'}, 'number of a row'),
+                         ({'$name': 5}, 'must be a text'), ({'$key': ''}, 'must be a text'), ({'$name': 'n' * 96}, 'longer than 95'), ({'$of': 'row'}, 'mod id'), ({'$of': '/row'}, 'mod id'), ({'$of': 'other/row', '$name': 'a'}, 'of another mod'),
+                         ({'$id': 1, '$name': 'a'}, r'\$name can.t go with \$id'), ({'$id': 1, '$like': 2}, r'\$like can.t go with \$id'), ({'$remove': True, '$key': 'a'}, r'can.t go with \$remove'),
+                         ({'$id': 1, '$remove': 'yes'}, 'true or false'), ({'$id': 1, '$remove': {'a': ['b']}}, 'true or false'), ({'$id': 1, '$remove': True, 'a': 1, 'b': 1, 'c': 1}, 'nothing else'), ({'$key': 'k' * 96}, 'longer than 95'), ({'$of': 'other/' + 'n' * 96}, 'mod id'), ({'$of': 'o' * 65 + '/n'}, 'mod id'), ({'$of': 'other/row', '$like': 1, 'a': 1}, 'of another mod'), ({'$of': 'other/row'}, 'of another mod'), ({'$remove': True}, 'nothing else'),
+                         ({'a': 'x\0'}, 'can.t read'), ({'a': '\ud800'}, 'can.t read'), ({'a': 10 ** 21}, 'no number the game'), ({'$copy': 1}, r'has \$copy')):
+            with self.subTest(bad):
+                self.refused(why, rows(bad))
+
+    def test_groups(self):
+        group = lambda **more: self.mod({'romfs/gimmick/1501/arrangement_enemypopdata/a.json': {'groups': [{**GROUPS['groups'][0], **more}]}})
+        self.package(group(like=0))
+        for like in (None, -1, 65536, True, '1', 1.0):
+            self.refused('needs "like"', group(like=like))
+        self.refused('points', group(points=[]))
+        self.refused('must be an object', group(points=[1]))
+        p = {'x': 1, 'y': 2, 'z': 3}
+        self.package(group(name='n' * 32, enemies=[[2051, 100], ['@row:ice drifter', 50], [1, 0]], count=65535, level=[60, 60], words={'0': 1, '37': 4294967295},
+                           points=[dict(p, rx=0, ry=-1.5, rz=2, size=5, kind=1, type=2, like=65535), dict(p, size=[1, 2.5, 3]), p]))
+        for more, why in ((dict(name='n' * 33), 'longer than 32'), (dict(name=5), 'must be a text'), (dict(enemies='junk'), 'list of 1 to 3'), (dict(enemies=[]), 'list of 1 to 3'),
+                          (dict(enemies=[[1, 1]] * 4), 'list of 1 to 3'), (dict(enemies=[5]), 'pairs'), (dict(enemies=[[1]]), 'pairs'), (dict(enemies=[['a line', 1]]), 'pairs'), (dict(enemies=[[1, -1]]), 'pairs'),
+                          (dict(count=0), 'count'), (dict(count=65536), 'count'), (dict(count='2'), 'count'), (dict(level=[5]), 'level'), (dict(level=[5, 4]), 'level'), (dict(level=[0, 65536]), 'level'),
+                          (dict(words=['x']), 'must be an object'), (dict(words={'38': 1}), 'does not know: 38'), (dict(words={'1': 'a'}), 'whole numbers')):
+            with self.subTest(more):
+                self.refused(why, group(**more))
+        for bad in ({}, {'x': 1, 'y': 2}, dict(p, x='1'), dict(p, y=True), dict(p, z=1e39), dict(p, ry=None), dict(p, size=[1, 2]), dict(p, size='1'), dict(p, kind=1.5), dict(p, type=-1), dict(p, like=65536), dict(p, dialogue='a')):
+            with self.subTest(bad):
+                self.refused('point', group(points=[p, bad]))
+        self.refused('does not know: extra', group(extra=1))
+        self.refused('does not know: records', self.mod({'romfs/gimmick/1501/arrangement_enemypopdata/a.json': dict(GROUPS, records=[])}))
+
+    def test_file_patches(self):
+        patch = lambda data: self.mod({'romfs/a.sb.xpatch': data})
+        self.package(patch(xpatch((0, 100), b'\r\n', (50, 50))))   # not a text: any bytes
+        self.package(patch(xpatch((0, 10), '@flag:own', version=2)))
+        named = lambda width, order: xpatch((0, 10), version=2, size=10 + width) + struct.pack('<BBBB', 3, width, order, 9) + b'@flag:own'
+        for width, order in ((2, 0), (2, 1), (4, 1)):
+            self.package(patch(named(width, order)))
+        for width, order in ((1, 0), (3, 0), (8, 0), (4, 2)):
+            self.refused('damaged', patch(named(width, order)))
+        for whole in (xpatch(b'a' * 60000), xpatch((5, 0), b'a')):
+            self.refused('is a whole file', patch(whole))
+        huge = lambda size: xpatch((0, size), source=size)
+        self.package(patch(huge((1 << 30) - 1)))
+        self.refused('damaged', patch(huge(1 << 30)))
+        self.refused('not a file patch', patch(b'SBSB' + bytes(60)))
+        self.refused('not a file patch', patch(xpatch(b'a', version=3)))
+        good = xpatch((0, 10), b'mine')
+        for bad in (good[:-1], good + b'\0', xpatch((0, 1), size=2), xpatch((90, 11)), xpatch('@flag:own'), xpatch('@row:own', version=2), xpatch('@flag:a\n', version=2),
+                    good + b'\2\xff\xff\xff\xff'):
+            self.refused('damaged', patch(bad))
+
+    def test_sizes(self):
+        big = lambda n: {'patch': True, 'rows': [{'a': 'x' * n}]}
+        size = 64 * 1024 - len(json.dumps(big(0)))
+        full = {f'romfs/bdat/common/{i}.json': big(size) for i in range(4)}
+        self.package(self.mod(full))
+        self.refused('256 KB together', self.mod({**full, 'romfs/a.xpatch': xpatch(b'a')}))
+        self.refused('larger than 64 KB', self.mod({'romfs/bdat/common/a.json': big(size + 1)}))
+        self.refused('500 KB', self.mod({'art/a.jpg': jpeg(size=500 * 1024 + 1)}, flags=[]))
+        self.refused('not a PNG', self.mod({'art/a.png': b'x'}, flags=[]))
+        self.refused('together', self.mod({f'art/{i}.jpg': jpeg(size=500 * 1024) for i in range(9)}, flags=[]))   # art/ counts as the pictures do
+
+    def test_what_a_review_is_told(self):
+        files = self.mod({'romfs/bdat/common/a.json': dict(TABLE, rows=[{'<554EE944>': 'KEY', 'b': '@ a line', 'c': '@row:own', 'd': '@row: a line'}, *TABLE['rows']]),
+                          'romfs/gimmick/1501/arrangement_enemypopdata/a.json': GROUPS, 'romfs/a.xpatch': xpatch((0, 9), b'mine')})
+        for row, changed in (({'$id': 1}, 1), ({'a': 'KEY'}, 1), ({'$name': 'a'}, 0), ({'$key': 'a'}, 0), ({'$like': 1}, 0), ({'$of': 'other/row', 'a': 1}, 0)):
+            self.assertIn(f' {changed} rows that may', self.package(self.mod({'romfs/bdat/common/a.json': {'patch': True, 'rows': [row]}}))[b.PATCHES])
+        said = 'romfs/ has 3 files: 3 rows of tables, at most 4 columns in one, 4 texts, 2 rows that may change one of the game\'s; 1 enemy groups at 2 points; 4 of the 13 bytes that file patches make are the mod\'s own'
+        entry = self.package(files)
+        self.assertEqual(entry[b.PATCHES], said)
+        out = io.StringIO()
+        with mock.patch.object(b, 'build', lambda: ([entry], [])), mock.patch.object(sys, 'argv', ['x', '--check']), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(b.main(), 1)   # the list lacks it
+        self.assertIn(f'mods/demo: {said}\n', out.getvalue())
+        err = io.StringIO()
+        with mock.patch.object(b, 'build', lambda: ([], ['a\n::error::x'])), mock.patch.object(sys, 'argv', ['x', '--check']), contextlib.redirect_stderr(err):
+            self.assertEqual(b.main(), 1)
+        self.assertEqual(err.getvalue(), 'a?::error::x\n')
+        self.assertNotIn(b.PATCHES, b.lists([entry])[b.INDEX4])
+
+    def test_features(self):
+        creator = ['creator-facial-hair', 'creator-hairstyles']
+        self.package(self.mod(features=list(b.page.FEATURES), requires=creator))
+        for f in creator:
+            self.package(self.mod(features=[f], requires=[f]))
+            self.refused(f'feature {f} needs "requires"', self.mod(features=[f], requires=[c for c in creator if c != f]))
+        for bad, why in ((['made-up'], "the game doesn't have it"), ([5], "doesn't have it"), ([], 'list of 1 to 8'), ('feats', 'list of 1 to 8'), (['feats'] * 2, 'names one twice')):
+            self.refused(why, self.mod(features=bad))
+        for part in ('"features": ["feat\\u0073"]', '"positions": {"b\\u0061ck": [5]}', '"requires": ["mod-builds"], "build": "facial-h\\u0061ir"'):
+            self.refused('without escapes', {'mod.json': '{"version": "1.0.0", %s}' % part, 'info.ini': INFO})
+
+    def test_builds_and_positions(self):
+        self.refused('needs "requires"', self.mod(build='facial-hair'))
+        self.refused('one of: facial-hair', self.mod(build='made-up', requires=['mod-builds']))
+        self.package(self.mod(positions={'back': [1, 2047], 'side': [5]}))
+        for bad in ({}, {'back': []}, {'back': [0]}, {'back': [2048]}, {'back': [True]}, {'back': [5.0]}, {'back': [5], 'side': [5]}, {'back': 5}, {'front': [5]}, []):
+            with self.subTest(bad):
+                self.refused('positions', self.mod(positions=bad))
+        for name in ('creator-hairstyles', 'creator-facial-hair', 'answer-chest-bonus', 'ask-chest-bonus'):
+            self.assertEqual(self.package(self.mod(requires=[name], flags=[]))['needs'], [name])
+
+    def test_categories(self):
+        self.package(self.mod(flags=[], card={'category': ['progress', 'content']}))
+
+    def test_answers_and_tables(self):
+        logic = lambda **l: self.mod(logic={'values': {'chain': {}}, **l})
+        needs = lambda **answer: self.package(logic(tables={'levels': [[0, 0], [5, 10]]}, answers={'chest-bonus': answer}))['needs']
+        self.assertEqual(needs(**{'from': 'chain', 'through': 'levels'}), ['answer-chest-bonus', 'mod-rules'])
+        self.assertEqual(needs(**{'from': 'min(chain, 30 - ask.bonus)'}), ['answer-chest-bonus', 'ask-chest-bonus', 'mod-rules'])
+        self.package(logic(answers={'chest-bonus': {'from': 'a' * 512}}))
+        self.refused('longer than 512', logic(answers={'chest-bonus': {'from': 'a' * 513}}))
+        self.package(logic(tables={f't{i}': [[k, 4294967295] for k in range(32)] for i in range(8)}))
+        for t in ([], [[1, 0]], [[0, 0], [0, 1]], [[0, 0], [5, 1], [4, 2]], [[0]], [[0, -1]], [[0, 1 << 32]], [[0, 1.5]], [[False, 1]], [5], {}, [[k, 0] for k in range(33)]):
+            with self.subTest(t):
+                self.refused('logic.tables', logic(tables={'t': t}))
+        for name in ('A', '', 'event.a', 'a' * 48):
+            self.refused('no name for a table', logic(tables={name: [[0, 0]]}))
+        self.refused('at most 8', logic(tables={f't{i}': [[0, 0]] for i in range(9)}))
+        for a, why in (({'made-up': {'from': 'chain'}}, 'one of: chest-bonus'), ({'chest-bonus': {}}, '"from" must be'), ({'chest-bonus': 5}, 'must be an object'),
+                       ({'chest-bonus': {'from': 'chain', 'through': 'no'}}, 'one of logic.tables'), ({'chest-bonus': {'from': 'chain', 'to': 'a'}}, 'does not know')):
+            self.refused(why, logic(answers=a))
+
+    def test_feats(self):
+        record = {'id': 'kills', 'name': {'en': 'Defeated', 'nl': 'Verslagen'}, 'desc': 'd' * 191, 'goals': [1, 2, 3, 4]}
+        feats = lambda **f: self.mod(logic={'feats': {'title': 'T' * 63, 'compact': True, 'records': [record], **f}})
+        one = lambda **r: feats(records=[{**record, **r}])
+        self.package(feats())
+        self.package(feats(records=[dict(record, id=f'r{i}') for i in range(8)]))
+        for why, m in {'list of 1 to 8': feats(records=[dict(record, id=f'r{i}') for i in range(9)]), '"title" .en. must be a text': feats(title=''),
+                       'title.* longer than 63': feats(title='T' * 64), 'compact': feats(compact=1), 'does not know: icon': feats(icon='a'),
+                       'must be in English': one(name={'nl': 'a'}), 'at most 10 languages': one(name={lang: 'a' for lang in ('en', *b.page.LANGS)}),
+                       'desc.* longer than 191': one(desc='d' * 192), 'id of its own': feats(records=[record] * 2), 'of at most 24': one(id='a' * 25)}.items():
+            with self.subTest(why):
+                self.refused(why, m)
+        whole = json.dumps({'version': '1.0.0', 'logic': feats(title='a "b" \\u00e9 \u00e9')['mod.json']['logic']}, ensure_ascii=False)
+        self.package({'mod.json': whole, 'info.ini': INFO})
+        for bad in (whole.replace('\u00e9', '\\u00e9'), whole.replace('Defeated', 'De\\nfeated'), whole.replace('Defeated', 'De\\/feated')):
+            self.refused('no escapes but', {'mod.json': bad, 'info.ini': INFO})
+        noted = lambda text: {'mod.json': text.replace('{', '{"x-\\u00fc": 1, ', 1), 'info.ini': INFO}
+        self.package(noted(whole))
+        self.refused('no escapes but', noted(whole.replace('\u00e9', '\\u00e9')))
+        self.refused('no escapes but', {'mod.json': whole.replace('"logic"', '"log\\u0069c"'), 'info.ini': INFO})
+        for part in ('if', 'do', 'else'):
+            self.refused(f'"{part}" can.t have', self.mod(logic={'rules': [{'on': 'save.loaded', 'do': ['toast hi'], part: ['toast "hi"']}]}))
+        for goals in ([1, 2, 3], [0, 1, 2, 3], [1, 2, 2, 3], [1, 2, 3, '4'], [1, 2, 3, 1 << 32], None):
+            self.refused('goals', one(goals=goals))
+
+
 PIN = f'homepage=https://example.com/mods/1\nurl=https://example.com/dl/1\nsha256={SHA_A}\nsize=10\n'
 
 
@@ -750,7 +992,8 @@ class GameFiles(unittest.TestCase):
         self.package(self.lua(PIN.replace('size=10', f'size={1 << 30}')))
         self.refused('mod.ini can', {'mod.ini': INI % 2, 'main.lua': LUA, 'info.ini': INFO + PIN})
         self.refused('unknown or malformed', self.lua(PIN + 'archive=rar\n'))
-        self.refused('', self.lua(**{'romfs/bdat/a.json': '{}'}))
+        for more in ({'romfs/bdat/a/b.json': TABLE}, {'art/a.png': png()}, {'mod.json': {'version': '1.0.0', 'script': 'main.lua', 'features': ['feats']}}):
+            self.refused('in a zip can', self.lua(**more))
 
     def test_variants(self):
         def mod(v, info=PIN):
