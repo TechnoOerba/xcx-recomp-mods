@@ -897,14 +897,161 @@ class Zips(unittest.TestCase):
             self.assertIn('no files for: variants/w', run('demo.zip')[1])
 
 
+class Withdrawn(unittest.TestCase):
+    """withdrawn/: the records of mods taken out of the library."""
+    RECORD = 'name=Gone\ndate=2000-02-29\nreason=broken\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.patched = mock.patch.multiple(b, MODS=self.root / 'mods', LINKS=self.root / 'links',
+                                           WITHDRAWN=self.root / 'withdrawn')
+        self.patched.start()
+        for folder in ('mods', 'links', 'withdrawn'):
+            (self.root / folder).mkdir()
+        self.mod('hosted')
+        self.put('links/linked.ini', TOP + f'url=https://e.com/a\nsha256={SHA_A}\nsize=10\n')
+        self.put('links/parted.ini', TOP + 'download=manual\n' + part('one', SHA_B))
+
+    def tearDown(self):
+        self.patched.stop()
+        self.tmp.cleanup()
+
+    def put(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8', newline='\n')
+
+    def mod(self, mid, requires=''):
+        for name, text in (('mod.ini', (INI % 1).replace('demo', mid) + requires), ('main.lua', LUA), ('info.ini', INFO)):
+            self.put(f'mods/{mid}/{name}', text)
+
+    def records(self, **files):
+        """The "withdrawn" of index-4.json and the errors, with these records in withdrawn/."""
+        for path in (self.root / 'withdrawn').iterdir():
+            path.unlink()
+        for name, text in files.items():
+            self.put(f'withdrawn/{name.replace("__", ".")}.ini', text)
+        mods, errors = b.build()
+        return json.loads(b.lists(mods)[b.INDEX4]).get('withdrawn'), errors
+
+    def refused(self, why, text, name='gone'):
+        _, errors = self.records(**{name: text})
+        self.assertTrue(len(errors) == 1 and why in errors[0], (why, errors))
+
+    def test_no_records_no_key_and_no_folder_needed(self):
+        self.assertEqual(self.records(), (None, []))
+        (self.root / 'withdrawn').rmdir()
+        mods, errors = b.build()
+        self.assertEqual((errors, 'withdrawn' in b.lists(mods)[b.INDEX4]), ([], False))
+
+    def test_the_records(self):
+        got, errors = self.records(
+            gone=self.RECORD + 'note=It freezes.\nnote.de=Es h\u00e4ngt.\n',
+            parted__old=self.RECORD + 'part=old\n',
+            parted__one=self.RECORD + 'part=one\nversions=0.9,0.8\n',
+            hosted=self.RECORD.replace('broken', 'author') + 'versions=0.9.0\n',
+            linked=self.RECORD + 'versions=0.9 beta\n',
+            left__out__dots=self.RECORD)
+        self.assertEqual(errors, [])
+        day = {'reason': 'broken', 'date': '2000-02-29'}
+        self.assertEqual(got, [
+            {'id': 'gone', **day, 'note': {'en': 'It freezes.', 'de': 'Es h\u00e4ngt.'}},
+            {'id': 'hosted', 'reason': 'author', 'date': '2000-02-29', 'versions': ['0.9.0']},
+            {'id': 'left.out.dots', **day},   # no part=: one mod, dots and all
+            {'id': 'linked', **day, 'versions': ['0.9 beta']},
+            {'id': 'parted', 'part': 'old', **day},
+            {'id': 'parted', 'part': 'one', **day, 'versions': ['0.9', '0.8']}])
+        mods, _ = b.build()
+        for path, text in b.lists(mods).items():
+            self.assertEqual('withdrawn' in json.loads(text), path == b.INDEX4)
+
+    def test_a_withdrawn_mod_is_not_listed(self):
+        self.refused('still listed', self.RECORD, 'hosted')
+        self.refused('still listed', self.RECORD, 'linked')
+        self.refused('still listed', self.RECORD, 'parted')
+        self.refused('still listed', self.RECORD + 'part=one\n', 'parted__one')
+        self.refused('still listed', self.RECORD, 'parted__one')   # part= forgotten
+
+    def test_versions_belong_to_a_listed_mod(self):
+        old = 'versions=0.9.0\n'
+        self.refused('is not listed', self.RECORD + old)
+        self.refused('is not listed', self.RECORD + old + 'part=two\n', 'parted__two')
+        self.refused("a part's record has part=", self.RECORD + old, 'parted__one')
+        self.refused('the listed version', self.RECORD + 'versions=0.9.0,1.0.0\n', 'hosted')
+        self.refused('the listed version', self.RECORD + 'versions=1\n', 'linked')
+        self.refused('exact versions', self.RECORD + 'versions=0.9\n', 'hosted')   # three numbers, as its mod.ini has
+        self.refused('exact versions', self.RECORD + 'versions=0.8, 0.9\n', 'linked')
+        self.refused('must be a text', self.RECORD + 'versions=\n', 'linked')
+        self.refused('must be a text', self.RECORD + 'versions=0.9,\n', 'linked')
+        self.refused('twice', self.RECORD + 'versions=0.9,0.9\n', 'linked')
+
+    def test_what_is_wrong_with_a_record(self):
+        for why, text in (('name must be', self.RECORD.replace('name=Gone\n', '')),
+                          ('reason must be', self.RECORD.replace('reason=broken\n', '')),
+                          ('reason must be', self.RECORD.replace('broken', 'old')),
+                          ('date must be', self.RECORD.replace('date=2000-02-29\n', '')),
+                          ('date must be', self.RECORD.replace('2000-02-29', '2001-02-29')),
+                          ('date must be', self.RECORD.replace('2000-02-29', '20000229')),
+                          ('part= is', self.RECORD + 'part=one\n'),
+                          ('part= is', self.RECORD + 'part=\n'),
+                          ('longer than 160', self.RECORD + 'note=' + 'n' * 161 + '\n'),
+                          ('longer than 160', self.RECORD + 'note=a\nnote.ja=' + '\u0414' * 81 + '\n'),
+                          ('control', self.RECORD + 'note=a\u202eb\n'),
+                          ('needs note=', self.RECORD + 'note.de=Nur so.\n'),
+                          ('unknown or malformed', self.RECORD + 'note=a\nnote.xx=b\n'),
+                          ('unknown or malformed', self.RECORD + 'instead=hosted\n'),
+                          ('twice', self.RECORD + 'reason=saves\n'),
+                          ('larger than', self.RECORD + '#' * b.WITHDRAWN_LIMIT)):
+            self.refused(why, text)
+        self.refused('valid id', self.RECORD, 'Gone')
+        self.refused('Windows', self.RECORD, 'aux')
+        self.records()   # clears the folder
+        self.put('withdrawn/readme.txt', 'x')
+        self.assertIn('only <id>.ini', b.build()[1][0])
+
+    def test_nothing_listed_needs_or_names_a_withdrawn_mod(self):
+        self.mod('needs', 'requires=gone\n')
+        _, errors = self.records(gone=self.RECORD)
+        self.assertIn('mods/needs: requires gone, which is withdrawn', errors)
+        self.mod('needs')
+        self.put('mods/needs/collections/set.json', json.dumps({'format': 1, 'id': 'set', 'name': 'Set',
+                                                            'mods': ['hosted', {'id': 'gone', 'version': '>=1'}, 'parted.old']}))
+        self.put('mods/needs/mod.json', json.dumps({'id': 'needs', 'version': '1.0.0'}))
+        _, errors = self.records(gone=self.RECORD, parted__old=self.RECORD + 'part=old\n')
+        self.assertEqual(errors, [f'mods/needs: collections/set.json names {x}, which is withdrawn' for x in ('gone', 'parted.old')])
+        self.assertEqual(self.records(hosted=self.RECORD + 'versions=0.9.0\n')[1], [])   # a version only: still there to name
+        (self.root / 'mods/needs/collections/set.json').unlink()
+        self.put('mods/needs/mod.json', json.dumps({'id': 'needs', 'version': '1.0.0', 'depends': [{'id': 'gone'}]}))
+        self.assertEqual(self.records(gone=self.RECORD)[1], ['mods/needs: requires gone, which is withdrawn'])
+
+    def test_the_parts_of_a_withdrawn_entry_are_withdrawn_too(self):
+        (self.root / 'links/parted.ini').unlink()
+        self.mod('needs')
+        self.put('mods/needs/collections/set.json', json.dumps({'format': 1, 'id': 'set', 'name': 'Set', 'mods': ['parted.one']}))
+        self.assertEqual(self.records(parted=self.RECORD)[1], ['mods/needs: collections/set.json names parted.one, which is withdrawn'])
+
+    def test_without_a_folder_of_mods_or_with_a_file_for_the_records(self):
+        for path in sorted((self.root / 'mods').rglob('*'), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        (self.root / 'mods').rmdir()
+        got, errors = self.records(hosted=self.RECORD)
+        self.assertEqual((errors, [r['id'] for r in got]), ([], ['hosted']))
+        (self.root / 'withdrawn/hosted.ini').unlink()
+        (self.root / 'withdrawn').rmdir()
+        self.put('withdrawn', 'x')
+        self.assertEqual(b.build()[1], ['withdrawn: must be a folder'])
+
+    def test_at_most_256_records(self):
+        many = {f'gone-{i}': self.RECORD for i in range(b.WITHDRAWN_MOST)}
+        self.assertEqual(self.records(**many)[1], [])
+        self.assertEqual(self.records(**many, gone=self.RECORD)[1], ['withdrawn/: more than 256 records'])
+
+
 class Lists(unittest.TestCase):
     def build(self, root):
-        old = b.MODS, b.LINKS
-        b.MODS, b.LINKS = root / 'mods', root / 'links'
-        try:
+        with mock.patch.multiple(b, MODS=root / 'mods', LINKS=root / 'links', WITHDRAWN=root / 'withdrawn'):
             return b.build()
-        finally:
-            b.MODS, b.LINKS = old
 
     def test_a_script_requires_only_scripts_and_mods_holds_only_folders(self):
         with tempfile.TemporaryDirectory() as tmp:

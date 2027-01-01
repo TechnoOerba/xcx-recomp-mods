@@ -314,6 +314,56 @@ part, `python tools/build_index.py --part ID FILE` prints its `file`, `sha256` a
 downloaded file (check that `file` is the name as the site gives it, not a renamed copy). Entries in parts are not in
 `index.json`.
 
+## Withdrawing a mod
+
+A mod that has to leave the library gets a record in `withdrawn/`, so that it can be told apart from a mod that was
+never listed, and those who have it can be told why. `index-4.json` carries the records as `"withdrawn"`; the older
+lists don't.
+
+| `reason` | When | Who asks |
+|---|---|---|
+| `author` | The author wants it gone | the author, by a pull request or issue from their account |
+| `broken` | It crashes, hangs or no longer works | anyone reports it; the maintainer confirms |
+| `saves` | It damages saves | the same |
+| `unsafe` | It does something it doesn't say it does | the same; acted on at once |
+| `rights` | It was not the uploader's to share | the rights holder; the maintainer checks |
+
+Taste, age or a better mod are no reason. The maintainer merges every record.
+
+The record is `withdrawn/<id>.ini`, named after the id the mod installs as; for one part of a mod in parts,
+`withdrawn/<id>.<part>.ini`:
+
+```ini
+name=Example Mod
+date=2000-12-31
+reason=broken
+versions=1.2.0,1.2.1
+note=Freezes when a second player joins.
+note.de=Optional: the note in another language, with the codes of description.<lang>.
+```
+
+| Line | |
+|---|---|
+| `name` | the mod's name, for whoever reads the record; at most 95 bytes |
+| `date` | the day of the record |
+| `reason` | one of the five above |
+| `versions` | the withdrawn versions, exactly as they were listed, separated by commas. Left out, the whole mod is withdrawn |
+| `part` | in a part's record, the part's id: `part=<part>`. Without it, dots in the name are part of the mod's id |
+| `note` | optional: one line of your own words, at most 160 bytes, with no text of the game. Translations need the English one |
+
+- **A whole mod:** delete its `mods/<id>/` or `links/<id>.ini` (and pictures) and add the record. The id can't be
+  listed again while the record is there, and no listed mod may require it, no collection name it.
+- **Some versions:** the mod stays listed at a higher version, and the record names the bad ones. Don't go back to a lower
+  number: an installed copy may not be offered it.
+- **Prefer the second for `unsafe`, `saves` and bad `broken` cases** of a hosted mod: publish a higher version with the
+  last good content, or a script that does nothing, and withdraw the bad versions. Installed copies that update can
+  then move to it; a mod that is only removed stays as it is on a PC that has it.
+- **Undoing it:** delete the record, and restore the entry, in a pull request.
+
+Then run `python tools/build_index.py`. A record has at most 4 KB, and the library at most 256 records; each id has one
+record, with one reason and date for all its versions. The check can't know what was listed before, so in review,
+compare the record's id, part and versions with the list's history: a typo matches no installed mod.
+
 ## License
 
 The tooling is MIT. Each mod's license is its author's: see `info.ini` or the mod's own page.
