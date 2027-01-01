@@ -794,7 +794,7 @@ def check_withdrawal(path, listed, taken):
         versions = m['versions'].split(',')
         for v in versions:
             page.text(v, 'each of versions=', 31)
-            if v != v.strip() or 'path' in entry and not VERSION.match(v):
+            if v != v.strip():   # any form: the entry may have been a link then
                 raise ValueError(f'versions= has {v!r}: exact versions, separated by commas')
         if len(set(versions)) != len(versions):
             raise ValueError('versions= names a version twice')
@@ -814,7 +814,7 @@ def read_withdrawals(mods):
     listed = {m['id']: m for m in mods}
     taken = set(listed) | {f'{m["id"]}.{p["id"]}' for m in mods for p in m.get('parts', [])}
     records, errors = [], []
-    if WITHDRAWN.exists() and not WITHDRAWN.is_dir():
+    if WITHDRAWN.is_symlink() or WITHDRAWN.exists() and not WITHDRAWN.is_dir():
         errors.append('withdrawn: must be a folder')
     for path in sorted(WITHDRAWN.iterdir()) if WITHDRAWN.is_dir() else []:
         try:

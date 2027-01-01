@@ -980,7 +980,7 @@ class Withdrawn(unittest.TestCase):
         self.refused("a part's record has part=", self.RECORD + old, 'parted__one')
         self.refused('the listed version', self.RECORD + 'versions=0.9.0,1.0.0\n', 'hosted')
         self.refused('the listed version', self.RECORD + 'versions=1\n', 'linked')
-        self.refused('exact versions', self.RECORD + 'versions=0.9\n', 'hosted')   # three numbers, as its mod.ini has
+        self.assertEqual(self.records(hosted=self.RECORD + 'versions=0.9\n')[1], [])   # from when it was a link
         self.refused('exact versions', self.RECORD + 'versions=0.8, 0.9\n', 'linked')
         self.refused('must be a text', self.RECORD + 'versions=\n', 'linked')
         self.refused('must be a text', self.RECORD + 'versions=0.9,\n', 'linked')
@@ -1005,7 +1005,8 @@ class Withdrawn(unittest.TestCase):
                           ('larger than', self.RECORD + '#' * b.WITHDRAWN_LIMIT)):
             self.refused(why, text)
         self.refused('valid id', self.RECORD, 'Gone')
-        self.refused('Windows', self.RECORD, 'aux')
+        with self.assertRaisesRegex(ValueError, 'Windows'):   # Windows can't make it, so not in a folder
+            b.check_withdrawal(Path('aux.ini'), {}, set())
         self.records()   # clears the folder
         self.put('withdrawn/readme.txt', 'x')
         self.assertIn('only <id>.ini', b.build()[1][0])

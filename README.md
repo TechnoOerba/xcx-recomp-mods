@@ -362,7 +362,8 @@ note.de=Optional: the note in another language, with the codes of description.<l
 
 Then run `python tools/build_index.py`. A record has at most 4 KB, and the library at most 256 records; each id has one
 record, with one reason and date for all its versions. The check can't know what was listed before, so in review,
-compare the record's id, part and versions with the list's history: a typo matches no installed mod.
+compare the record's id, part and versions with the list's history: a typo matches no installed mod. Where a part's own
+record and its entry's both match, the part's counts.
 
 ## License
 
