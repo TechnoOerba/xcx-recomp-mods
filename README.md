@@ -9,7 +9,8 @@ Making a mod, or thinking about it? Questions and works in progress are welcome 
 Two kinds of entry:
 
 - **Hosted mods** (`mods/<id>/`): scripts that run sandboxed inside the game, and mods made of settings and rules alone.
-  Their files are in this repository. One that also changes the game's own files brings those in a zip on its author's page.
+  Their files are in this repository. One that also changes the game's own files brings small patches of them, or a zip on its
+  author's page.
 - **Linked mods** (`links/<id>.ini`), hosted by their authors, for example on GameBanana: models, textures and data files
   that replace the game's own. This repository holds only a link, the download's SHA-256, credits and, if the author
   agrees, a few pictures. No game files are stored here.
@@ -29,7 +30,7 @@ The older lists hold what the versions that read them can run:
   mod without them. Each mod it `requires` must be in them too.
 - A linked mod is in them unless it has a `needs=` or `gamefiles=no` line.
 - Every other mod is only in `index-4.json`, so **no released version can install it yet**: one with `api=2`, without a
-  script, with a `.wasm`, `text/`, `tutorial/` or game files, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
+  script, with a `.wasm`, `text/`, `tutorial/`, `art/`, `romfs/` or game files, or with settings or rules in its `mod.json`. `python tools/build_index.py` names these.
 
 ## Playing with mods
 
@@ -49,7 +50,8 @@ with a mod that adds missions or items can lose them when the mod is removed.
    | `mod.ini`, `main.lua` | a Lua mod, `api=1` or `api=2`; a `mod.json` beside them may add its page and settings |
    | `mod.json` with `"script": "main.lua"`, `main.lua` | a Lua mod that also has rules, flags or other data |
    | `mod.json` that names `main.wasm` as its `"script"`, its `"draw"` or the `"screen"` of its `"menu"`, `main.wasm` and its source | a mod with a [WebAssembly module](#a-webassembly-module) |
-   | `mod.json` | a mod of settings, rules, flags or collections, without a script |
+   | `mod.json` | a mod of settings, rules, flags, [features of the game](#features-of-the-game) or collections, without a script |
+   | `mod.json` and `romfs/`, with or without a script | a mod with [patches of the game's files](#patches-of-the-games-files) |
 
    Without a `mod.ini`, `mod.json` needs a `version` of three numbers, like `"1.0.0"`. The formats are in xcx-recomp's docs:
    [Lua mods](https://github.com/jmars125/xcx-recomp/blob/master/docs/lua-mods.md),
@@ -63,7 +65,7 @@ with a mod that adds missions or items can lose them when the mod is removed.
    author=Your name
    license=MIT
    homepage=https://example.com/optional
-   description.ru=Optional: the sentence in another language (ja fr de it es ko zh-Hans zh-Hant ru).
+   description.de=Optional: the sentence in another language (ja fr de it es ko nl pt zh-Hans zh-Hant).
    ```
    At most 399 bytes for `description`, 160 for each translation, 63 for `author`, 199 for the others.
 4. Try the mod in the game, then run `python tools/build_index.py`. It checks the files, limits and texts, and rewrites the
@@ -126,6 +128,46 @@ A mod without a `mod.ini` may bring the words it shows in the game and a tutoria
 
 A mod with these has `"install": 2` too.
 
+### Features of the game
+
+Some mods turn on something the game's own code can do, and bring its page, settings, texts and artwork. Such a `mod.json` names it:
+
+| Key | |
+|---|---|
+| `features` | one or more of: `battle-spoils`, `creator-facial-hair`, `creator-hairstyles`, `enemy-index-stages`, `feats`, `positioning`, `stack-size`, `target-lines`. Each `creator-` one also needs its own name in `"requires"` |
+| `build` | files the game makes from the player's own copy: `facial-hair`. It needs `"requires": ["mod-builds"]` ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-builds.md)) |
+| `positions` | `back` and `side`, the numbers of arts that are done from there ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/squad-positioning.md)) |
+
+A name is taken here once the game's code has it. `art/` holds the artwork, `.png` or `.jpg`, with the limits of
+[other pictures](#the-mods-page) and names in lower case; no folder in it is named `romfs`.
+
+A mod with `features` or `art/` has no `mod.ini` and no zip, and is only in `index-4.json`, with `"install": 4`. An older version shows it as a
+mod for a newer one and downloads nothing. None is listed before a release that installs these is out.
+
+### Patches of the game's files
+
+A mod may change the game's files from here, as long as **nothing of the game's is in the repository**: no whole file, no whole table, and
+none of the game's rows or texts copied out. `romfs/` holds only:
+
+| Files | |
+|---|---|
+| `romfs/bdat/<file>/<table>.json`, or `romfs/bdat/us/<file>/<table>.json` for one with the game's English texts (`jp`, `fr`, `ge`, `it`, `sp`, `kr`, `cn`, `tw`) | [a table of only some rows](https://github.com/jmars125/xcx-recomp/blob/master/docs/bdat-merge.md#tables-of-only-some-rows), with `"patch": true`: the rows the mod adds, and of those it changes only the cells it changes. A new row like one of the game's says `"$like"` and copies nothing |
+| `romfs/gimmick/<zone>/arrangement_enemypopdata/<name>.json` | [groups of enemies](https://github.com/jmars125/xcx-recomp/blob/master/docs/placement-files.md#records-as-json), each with the `"like"` of one of the game's |
+| `romfs/<path>.xpatch` | [a file patch](https://github.com/jmars125/xcx-recomp/blob/master/docs/file-patches.md), made by `tools/file_patch.py` of xcx-recomp; not of a table |
+
+- Parts of a name are of A-Z a-z 0-9 `_` `.` `-`, with no dot at either end. Nothing is below `romfs/mod/`.
+- At most 64 KB a file and 256 KB together.
+- A new row leaves out its key: it has a `"$name"`, or a `"$key"` when nothing points at it. In a table of labels it gives its label and no `"$key"`
+  ([docs](https://github.com/jmars125/xcx-recomp/blob/master/docs/mod-ids.md#row-keys)). The game leaves out a mod that writes the key by hand.
+- Name what the files use in `"requires"`: `row-like` for `"$like"`, `row-keys` for `"$key"`, `"$of"` and for `"$name"` in a table with keys, `row-remove` for `"$remove"`, `patch-names` for a name in a file patch.
+- `mod.json` and no `mod.ini`; a script is welcome. No zip: a mod whose files don't fit these goes the way below.
+
+**In review** a person looks for text and numbers of the game's, since a check can't tell them from yours. `python tools/build_index.py --check`
+prints a count for it: files, rows, columns, texts, and how many rows may change one of the game's. A file patch is checked against the
+reviewer's own copy of the game with `tools/file_patch.py check`.
+
+Such a mod has `"install": 4` too.
+
 ### A script and game files
 
 One mod can have a script (Lua or a `.wasm`), a drawing or a page, and files that take the place of the game's own. The two parts come from two places:
@@ -181,7 +223,7 @@ optional:
 | Key | |
 |---|---|
 | `tagline`, `points` | one line, and up to 6 of them; 160 bytes each |
-| `category` | one or a list of: battle, exploration, story, characters, gear, visuals, audio, interface, quality-of-life, cheats, online, classic, other |
+| `category` | one or a list of: battle, exploration, story, characters, gear, visuals, audio, interface, quality-of-life, cheats, online, classic, progress, content, other |
 | `tags` | up to 8 search words of a-z 0-9 `-`, 32 bytes each |
 | `cover`, `gallery` | pictures of the mod's folder; a caption has 160 bytes, and translations in its own `text` (`{"de": "..."}`) |
 | `links` | `docs`, `source` and `support`, and beside them a `video`: https links of 256 bytes |
@@ -200,6 +242,7 @@ The mod may also hold:
 | `collections/<id>.json` | up to 4 shelves of mods for the catalog, such as `{"format": 1, "id": "calm", "name": "Calm nights", "pitch": "...", "mods": ["weather-front"]}`, with 1 to 64 mods |
 | `LICENSE` or `LICENSE.txt` | |
 | `text/`, `tutorial/` | what the mod says in the game, [as above](#words-and-a-tutorial-in-the-game) |
+| `art/`, `romfs/` | [artwork](#features-of-the-game) and [patches of the game's files](#patches-of-the-games-files) |
 | `src/` | the source of a `.wasm`, [as above](#a-webassembly-module) |
 
 Limits:
@@ -216,11 +259,11 @@ Limits:
 | A file of `text/` | 256 KB, 1,024 texts of 2,046 bytes with their words filled in; 256 words in `words.json` |
 | A tutorial | 8 pages of 3 lines and 511 bytes; pictures of 500 KB, 704 x 400, with a path of 79 characters |
 | `src/` | 32 files, 256 KB together |
-| Files | 48 besides `src/`, none empty; texts with LF line endings |
+| Files | 64 besides `src/`, none empty; texts with LF line endings |
 
 This repository keeps every version of a picture forever, which is why they are smaller than what the game would take.
 
-`romfs/` is not accepted in a hosted mod: anything made for the game's own files goes in a zip on your page, listed as below.
+Whole files made for the game, such as models and textures, are not accepted here: they go in a zip on your page, [beside a script](#a-script-and-game-files) or listed as below.
 
 ## Listing a linked mod
 
@@ -256,10 +299,10 @@ More optional lines:
 | Line | |
 |---|---|
 | `category=gear,visuals` | the catalog's categories, [as above](#the-mods-page) |
-| `description.ru=` and the like | the description in another language, 160 bytes |
+| `description.de=` and the like | the description in another language, 160 bytes |
 | `point.1=` to `point.6=` | the Overview of the mod's page in the catalog: one fact a line, 160 bytes each. Write it in your own words; the author's text needs their OK |
 | `point.1.zh-Hans=` and the like | the same line in another language: all of them, or none |
-| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: chest-events, flag-answers, game-events, mod-rules, mod-tutorials, patch-names, row-keys, row-like, row-remove, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
+| `needs=mod-rules` | capabilities of the game the mod needs, as in its `mod.json`'s `requires`: answer-chest-bonus, ask-chest-bonus, chest-events, creator-facial-hair, creator-hairstyles, flag-answers, game-events, mod-builds, mod-rules, mod-tutorials, patch-names, row-keys, row-like, row-remove, setting-flags, setting-variants, settings-pages. The mod is then only in `index-4.json`. Not wasm-mods, wasm-draw or mod-screens: a mod with a `.wasm` is hosted here |
 | `saves_need=none` | saves keep working without the mod: its card says **Save safe**. Only when that is known, not guessed |
 | `coop=never` | the mod isn't for co-op: its page in the catalog says so, and the game keeps it out of co-op rooms |
 | `gamefiles=no` | the zip has no `romfs/`: a `mod.json` and the files of its page, nothing else. Such a mod can't bring a script |
