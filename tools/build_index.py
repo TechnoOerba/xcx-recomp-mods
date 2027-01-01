@@ -48,8 +48,12 @@ manager takes romfs/ from there and the rest from here (tools/mod_zip.py lists w
 
 An entry of links/ may have a folder links/<id>/ with cover.jpg (or .png) and 1.jpg to 8.jpg, shown before the mod is
 installed.
+
+withdrawn/<id>.ini records a mod taken out of the library, so that those who have it can be told (README.md,
+"Withdrawing a mod"). The records are "withdrawn" in index-4.json; the older lists don't have them.
 """
 import argparse
+import datetime
 import hashlib
 import json
 import re
@@ -95,6 +99,13 @@ CODE_LIMIT, BODY_LIMIT = 256 * 1024, 32 * 1024   # bytes of a module's code, and
 WASM_PAGES = 16   # of 64 KB, the most memory of a module
 CUSTOM = (b'name', b'producers', b'target_features')   # those with a name that compilers write
 LINKS = ROOT / 'links'
+WITHDRAWN = ROOT / 'withdrawn'
+REASONS = ('broken', 'saves', 'unsafe', 'author', 'rights')
+NOTES = {f'note.{lang}' for lang in page.LANGS}
+WITHDRAWN_KEYS = {'name', 'date', 'reason', 'versions', 'part', 'note'} | NOTES
+WITHDRAWN_LIMIT = 4096   # bytes of a record
+WITHDRAWN_MOST = 256     # records
+DATE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}\Z')
 POINT_KEY = re.compile(r'point\.([1-6])(?:\.([A-Za-z-]+))?\Z')   # the lines of a linked mod's Overview, one language each
 LINK_KEYS = {'name', 'version', 'description', 'author', 'license', 'homepage', 'url', 'sha256', 'size', 'notes',
              'download', 'page', 'file', 'archive', 'gamefiles', 'category', 'needs', 'pictures_from', 'coop',
@@ -715,7 +726,7 @@ def check_link(path):
 
 def build():
     mods, errors = [], []
-    for folder in sorted(MODS.iterdir()):
+    for folder in sorted(MODS.iterdir()) if MODS.is_dir() else []:   # git keeps no empty folder
         try:
             if not folder.is_dir():
                 raise ValueError('only folders, one for each mod, belong in mods/')
@@ -757,7 +768,93 @@ def build():
     for m in mods:
         if m['id'] not in old:
             m[OLD] = None
+    errors += read_withdrawals(mods)[1]
     return mods, errors
+
+
+def check_withdrawal(path, listed, taken):
+    """The record of "withdrawn" that withdrawn/<id>.ini or withdrawn/<id>.<part>.ini gives. listed: {id: entry} of mods/
+    and links/; taken: every id a listed mod or part installs as."""
+    stem = path.stem
+    if not ID.match(stem):
+        raise ValueError('file name is not a valid id (a-z first, then a-z 0-9 . _ -, at most 64, no dot at the end)')
+    page.check_name(stem)
+    m = read_kv(path, WITHDRAWN_KEYS, WITHDRAWN_LIMIT)
+    page.text(m.get('name'), 'name', NAME_LIMIT)
+    if m.get('reason') not in REASONS:
+        raise ValueError(f'reason must be one of: {", ".join(REASONS)}')
+    date = m.get('date', '')
+    try:
+        if not DATE.match(date):
+            raise ValueError
+        datetime.date.fromisoformat(date)
+    except ValueError:
+        raise ValueError('date must be a day, such as 2000-12-31') from None
+    mid, part = stem, m.get('part')   # ids may have dots: only part= tells a part's record from a mod's
+    if part is not None:
+        mid = stem[:-len(part) - 1]
+        if not PART_ID.match(part) or not stem.endswith(f'.{part}') or not ID.match(mid):
+            raise ValueError('part= is the end of the file\'s name, after the entry\'s id and a dot')
+    out = {'id': mid}
+    if part:
+        out['part'] = part
+    out.update(reason=m['reason'], date=date)
+    if 'versions' not in m:
+        if stem in taken:
+            raise ValueError(f'{stem} is still listed: remove it from mods/ or links/, or name the withdrawn versions=')
+    else:
+        entry = listed.get(mid)
+        if not entry or part and part not in [p['id'] for p in entry.get('parts', [])]:
+            raise ValueError(f'versions= withdraws some versions of a listed mod, and {stem} is not listed' +
+                             ('' if part or stem not in taken else ': a part\'s record has part='))
+        versions = m['versions'].split(',')
+        for v in versions:
+            page.text(v, 'each of versions=', 31)
+            if v != v.strip():   # any form: the entry may have been a link then
+                raise ValueError(f'versions= has {v!r}: exact versions, separated by commas')
+        if len(set(versions)) != len(versions):
+            raise ValueError('versions= names a version twice')
+        if entry['version'] in versions:
+            raise ValueError(f'the listed version, {entry["version"]}, is one of the withdrawn ones')
+        out['versions'] = versions
+    notes = {k.partition('.')[2] or 'en': page.text(v, k, 160) for k, v in m.items() if k == 'note' or k in NOTES}
+    if notes:
+        if 'en' not in notes:
+            raise ValueError('needs note=, the English one, beside its translations')
+        out['note'] = notes
+    return out
+
+
+def read_withdrawals(mods):
+    """(records, errors) of withdrawn/, against the listed mods."""
+    listed = {m['id']: m for m in mods}
+    taken = set(listed) | {f'{m["id"]}.{p["id"]}' for m in mods for p in m.get('parts', [])}
+    records, errors = [], []
+    if WITHDRAWN.is_symlink() or WITHDRAWN.exists() and not WITHDRAWN.is_dir():
+        errors.append('withdrawn: must be a folder')
+    for path in sorted(WITHDRAWN.iterdir()) if WITHDRAWN.is_dir() else []:
+        try:
+            if path.suffix != '.ini' or path.is_symlink() or not path.is_file():
+                raise ValueError('only <id>.ini and <id>.<part>.ini files belong in withdrawn/')
+            records.append(check_withdrawal(path, listed, taken))
+        except (ValueError, UnicodeDecodeError) as e:
+            errors.append(f'withdrawn/{path.name}: {e}')
+    if len(records) > WITHDRAWN_MOST:
+        errors.append(f'withdrawn/: more than {WITHDRAWN_MOST} records')
+    gone = {f'{r["id"]}.{r["part"]}' if 'part' in r else r['id'] for r in records if 'versions' not in r}
+    whole = tuple(r['id'] + '.' for r in records if 'versions' not in r and 'part' not in r)   # its parts went with it
+    gone_of = lambda refs: sorted(r for r in refs if r in gone or r not in taken and r.startswith(whole))
+    named = lambda refs: {r if isinstance(r, str) else r['id'] for r in refs}   # as page.check_related takes them
+    for m in mods:
+        folder = MODS / m['id']
+        mj = folder / 'mod.json'
+        depends = json.loads(mj.read_bytes()).get('depends', []) if 'path' in m and mj.is_file() else []
+        for r in gone_of(set(m['requires']) | named(depends)):
+            errors.append(f'mods/{m["id"]}: requires {r}, which is withdrawn')
+        for f in sorted(folder.glob('collections/*.json')) if 'path' in m else []:
+            for r in gone_of(named(json.loads(f.read_bytes())['mods'])):
+                errors.append(f'mods/{m["id"]}: collections/{f.name} names {r}, which is withdrawn')
+    return sorted(records, key=lambda r: (r['id'], r.get('part', ''))), errors
 
 
 def unseen_zips(mods, was):
@@ -779,11 +876,13 @@ def for_every_manager(entry):
 
 def lists(mods):
     """{path: text} of the lists."""
+    records = read_withdrawals(mods)[0]
+    withdrawn = {'withdrawn': records} if records else {}
     dump = lambda data: json.dumps(data, indent=1, ensure_ascii=False) + '\n'
     old = [m[OLD] for m in mods if m[OLD]]
     return {INDEX: dump({'format': 2, 'mods': [m for m in old if for_every_manager(m)]}),
             INDEX3: dump({'format': 3, 'mods': old}),
-            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE, PATCHES)} for m in mods]})}
+            INDEX4: dump({'format': 4, 'mods': [{k: v for k, v in m.items() if k not in (OLD, MODULE, PATCHES)} for m in mods], **withdrawn})}
 
 
 def main():
