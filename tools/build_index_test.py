@@ -58,6 +58,12 @@ class Links(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.link(text, mid)
 
+    def test_owner(self):
+        plain = TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\n'
+        self.assertEqual(self.link(plain + 'owner=Some-One,other_2\n'), self.link(plain))   # in no list
+        for bad in ('', '@someone', 'some one', 'a, b', 'a,A', 'a' * 40, '-a', ','.join(f'a{i}' for i in range(9))):
+            self.refused(plain + f'owner={bad}\n')
+
     def test_url_entry(self):
         e = self.link(TOP + f'url=https://gamebanana.com/dl/1\nsha256={SHA_A}\nsize=10\n')
         self.assertEqual((e['url'], e['size']), ('https://gamebanana.com/dl/1', 10))
@@ -255,6 +261,12 @@ class Packages(unittest.TestCase):
 
     def lua(self, api='1', **more):
         return {'mod.ini': INI % api, 'main.lua': LUA, 'info.ini': INFO, **more}
+
+    def test_owner(self):
+        e = self.package(self.lua(**{'info.ini': INFO + 'owner=someone\n'}))
+        self.assertEqual(set(e), set(self.package(self.lua())))   # in the lists only as a line of the file's own
+        self.assertNotIn('someone', json.dumps(e))
+        self.refused('owner= must be', self.lua(**{'info.ini': INFO + 'owner=@someone\n'}))
 
     def test_a_page_leaves_an_old_mod_in_the_old_lists(self):
         files = self.lua(**{'mod.json': {'id': 'demo', 'card': CARD}, 'README.md': '![a](pictures/1.jpg)\n',
