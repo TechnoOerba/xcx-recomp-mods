@@ -2,6 +2,7 @@
 Recomp mod managers download.
 
     python tools/build_index.py           # check, then write the lists
+    python tools/build_index.py --entries # check, and leave the lists alone: all that a mod's author needs
     python tools/build_index.py --check   # check, and fail when a list is not up to date (CI)
 
 Three lists, so no manager is handed an entry it can't install:
@@ -622,6 +623,14 @@ def check_file_fields(m, manual, where):
     return out
 
 
+def work_on(root):
+    """Takes the entries of another folder than this library's own, and writes the lists there. What is in it is only read
+    (tools/pull_request.py: the files of a pull request)."""
+    global MODS, LINKS, WITHDRAWN, INDEX, INDEX3, INDEX4
+    MODS, LINKS, WITHDRAWN = root / 'mods', root / 'links', root / 'withdrawn'
+    INDEX, INDEX3, INDEX4 = root / 'index.json', root / 'index-3.json', root / 'index-4.json'
+
+
 def check_link(path):
     mid = path.stem
     if not ID.match(mid):
@@ -888,11 +897,15 @@ def lists(mods):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--check', action='store_true', help='fail when a list is out of date')
+    ap.add_argument('--entries', action='store_true', help='only check the entries: write no list, and compare none')
+    ap.add_argument('--root', type=Path, metavar='FOLDER', help='the folder with mods/, links/ and withdrawn/, when it isn\'t this library')
     ap.add_argument('--part', nargs=2, metavar=('PART', 'FILE'),
                     help='print the file=, sha256= and size= lines of a download=manual part from its '
                          'downloaded FILE, and stop')
     ap.add_argument('--was', type=Path, metavar='FILE', help='the index-4.json before a change, for the mods whose zip changed without a new version')
     args = ap.parse_args()
+    if args.root:
+        work_on(args.root.resolve())
     if args.part:
         pid, path = args.part[0], Path(args.part[1])
         if not PART_ID.match(pid):
@@ -928,6 +941,9 @@ def main():
     if newer:
         print(f'only in index-4.json, as they need a game that reads it: {", ".join(newer)}')
     out = lists(mods)
+    if args.entries:
+        print(f'{len(mods)} mods checked')
+        return 0
     if args.check:
         stale = [p.name for p, text in out.items() if not p.is_file() or p.read_text(encoding='utf-8') != text]
         if stale:
