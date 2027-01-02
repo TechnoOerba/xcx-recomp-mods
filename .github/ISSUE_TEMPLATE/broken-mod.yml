@@ -1,0 +1,42 @@
+name: A mod is broken or harmful
+description: It crashes, damages saves, no longer works, or does something it doesn't say.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach or link game files. For a harmful mod, read [SECURITY.md](https://github.com/jmars125/xcx-recomp-mods/blob/main/SECURITY.md) first.
+        We never ask you in a comment to run a command or to download something.
+  - type: input
+    id: mod
+    attributes:
+      label: Mod and its version
+      description: As its page in F1 > Mods shows them. For a way around the check of this library, write "the check".
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong
+      options:
+        - It crashes or freezes the game
+        - It damages saves
+        - It doesn't work, or no longer
+        - It can't be downloaded or installed
+        - It does something it doesn't say
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of XCX Recomp
+      description: The title line of the settings menu (F1).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened, and how to see it
+      description: Does it also happen with only this mod on, and does it stop when you turn it off? For a harmful mod, say only what you saw, not how it is done.
+    validations:
+      required: true

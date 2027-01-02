@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Something is wrong in the game itself
+    url: https://github.com/jmars125/xcx-recomp/issues/new/choose
+    about: Bugs that also happen without mods, and the mod manager.
+  - name: Ask about making a mod
+    url: https://discord.gg/AHdrBzVWJs
+    about: "#mod-dev on our Discord is for questions and works in progress."

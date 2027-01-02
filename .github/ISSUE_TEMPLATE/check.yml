@@ -1,0 +1,22 @@
+name: The check or the README is wrong
+description: The check refuses something the game takes, a tool fails, or a text here isn't right.
+body:
+  - type: input
+    id: where
+    attributes:
+      label: Pull request, mod or part of the README
+      description: A link, if there is one. Do not attach or link game files.
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: What the check or the tool says
+      render: text
+  - type: textarea
+    id: why
+    attributes:
+      label: What is wrong, and why
+      description: For a mod that should pass, such as the version of XCX Recomp in which the mod works, or the page of its docs.
+    validations:
+      required: true

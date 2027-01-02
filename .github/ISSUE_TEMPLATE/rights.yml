@@ -1,0 +1,33 @@
+name: My work, or taking my mod out
+description: A mod uses your work without your OK, or you want your own mod withdrawn.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public: leave out your address, phone number and other private data. To withdraw your own mod you can also open a pull request
+        ([how](https://github.com/jmars125/xcx-recomp-mods#withdrawing-a-mod)).
+  - type: input
+    id: mod
+    attributes:
+      label: Mod
+      description: Its name or id in this library.
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What you ask for
+      options:
+        - Withdraw my own mod
+        - Take out work of mine that was listed without my OK
+        - Correct the credit, license or link
+        - Change who may update the mod (owner=)
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What is yours, and how we can tell
+      description: Such as a link to where you published it. We may ask you to add a line there that names this issue.
+    validations:
+      required: true
