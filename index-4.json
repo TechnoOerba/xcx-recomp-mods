@@ -130,7 +130,7 @@
    "id": "hello",
    "kind": "lua",
    "name": "Hello workshop",
-   "version": "0.1.0",
+   "version": "0.1.1",
    "requires": [],
    "description": "A small example: a Mods page with one setting and a button that says hello.",
    "author": "XCX Recomp",
@@ -140,8 +140,8 @@
    "files": [
     {
      "name": "info.ini",
-     "size": 118,
-     "sha256": "200b312d55636b778a4093e49dc488953189f225b704543b3c8f069f5ad00c5c"
+     "size": 136,
+     "sha256": "9e2e285e6bf1c0a1bab71ce646d4c7964ae424f5dca9f1c258163cf2cbdc71ac"
     },
     {
      "name": "main.lua",
@@ -151,7 +151,7 @@
     {
      "name": "mod.ini",
      "size": 83,
-     "sha256": "14743fb83306f70aff5685aa681a371a1ea9a695782678cea3b8c3e4526f65bb"
+     "sha256": "fcd1437a09d2acdd67d42a02ba71639916ae6582425de2e9481395ee8f0b6dc5"
     }
    ],
    "install": 1,
@@ -163,7 +163,7 @@
    "name": "Potato Tatsu",
    "version": "1",
    "requires": [],
-   "description": "Tatsu becomes an actual potato.",
+   "description": "Tatsu becomes an actual potato. (Test)",
    "author": "ScanMountGoat",
    "license": "",
    "homepage": "https://gamebanana.com/mods/651545",
