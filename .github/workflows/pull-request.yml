@@ -6,6 +6,9 @@
 # public repository and nothing else. Keep all of that when you change this file (tools/pull_request_test.py looks for some of it).
 #
 # A pull request that changes the tools is tested with its own in check.yml, where GitHub gives it nothing to steal.
+#
+# GitHub blocks pull_request_target in public repositories unless a policy allows it (Settings > Actions > Policies): without the one for
+# this file, each run ends as a "startup failure", which the pull request itself doesn't show.
 name: Pull request
 
 on:
@@ -49,6 +52,7 @@ jobs:
   # workflow of its own: one that changes .github/ is reported, and its green marks prove nothing.
   lists:
     needs: check
+    if: ${{ !cancelled() }}   # a job that is skipped shows the expression as its name
     name: ${{ needs.check.outputs.lists == 'ready' && 'lists ready' || 'lists come before the merge' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
