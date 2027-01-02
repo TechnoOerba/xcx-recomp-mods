@@ -394,6 +394,16 @@ class Workflow(unittest.TestCase):
         for run in text.split('run: ')[1:]:   # what an expression gives would be part of the command
             self.assertNotIn('${{', run.split('\n        env:')[0].split('\n\n')[0])
 
+    def test_a_name_from_an_expression_is_never_skipped(self):
+        """GitHub shows the expression itself as the name of a job that is skipped, such as after an error in the one it needs."""
+        text = (WORKFLOWS / 'pull-request.yml').read_text(encoding='utf-8')
+        for job in text.split('\njobs:\n')[1].split('\n\n'):
+            if '    name: ${{' in job:
+                self.assertIn('    if: ${{ !cancelled() }}', job)
+                break
+        else:
+            self.fail('no job is named by an expression')
+
 
 if __name__ == '__main__':
     unittest.main()
